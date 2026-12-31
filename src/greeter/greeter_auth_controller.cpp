@@ -51,6 +51,13 @@ void GreeterAuthController::submit(GreeterViewId source, const std::string& resp
     notifyChanged();
     return;
   }
+  if (!m_authSessionStarted || m_model.state().waitingForInput) {
+    if (!m_authSessionStarted) {
+      m_lastPamError.clear();
+      m_pamLockout.clear();
+    }
+    updateStatus("", false);
+  }
   if (!m_authSessionStarted) {
     m_owner = source;
     m_pendingResponse = response;
@@ -225,6 +232,20 @@ void GreeterAuthController::handleAuthMessage(const GreetdAuthMessage& message) 
   if (message.type == GreetdAuthMessageType::Info || message.type == GreetdAuthMessageType::Error) {
     const bool isError = message.type == GreetdAuthMessageType::Error;
     if (!message.message.empty()) {
+      if (isError) {
+        m_lastPamError = message.message;
+      } else if (
+          message.message.starts_with("The account is locked due to ") && message.message.ends_with(" failed logins.")
+      ) {
+        m_pamLockout = message.message;
+      } else if (
+          !m_pamLockout.empty()
+          && message.message.starts_with('(')
+          && (message.message.ends_with(" minute left to unlock)")
+              || message.message.ends_with(" minutes left to unlock)"))
+      ) {
+        m_pamLockout += ' ' + message.message;
+      }
       updateStatus(message.message, isError);
     }
     if (isError) {
@@ -392,7 +413,14 @@ void GreeterAuthController::onAuthError(const GreetdError& error) {
   m_pendingResponse.clear();
   m_pendingReplies.clear();
   clearPasswordInput();
-  updateStatus(greetdErrorMessage(error), true);
+  if (error.type == GreetdErrorType::AuthError && !m_pamLockout.empty())
+    updateStatus(m_pamLockout, true);
+  else if (error.type == GreetdErrorType::AuthError && !m_lastPamError.empty())
+    updateStatus(m_lastPamError, true);
+  else
+    updateStatus(greetdErrorMessage(error), true);
+  m_lastPamError.clear();
+  m_pamLockout.clear();
   kLog.warn("authentication failed: {}", error.description);
   if (!resetAuthSession()) {
     return;

@@ -159,11 +159,65 @@ namespace {
     conversation.prompt("error");
     require(!conversation.request("post_auth_message_response").contains("response"), "error received a credential");
     require(state.statusIsError && state.promptType == GreetdAuthMessageType::Error, "PAM error state lost");
-    conversation.reply({{"type", "error"}, {"error_type", "auth_error"}, {"description", "pam_authenticate: AUTH_ERR"}});
+    conversation.reply(
+        {{"type", "error"}, {"error_type", "auth_error"}, {"description", "pam_authenticate: AUTH_ERR"}}
+    );
     conversation.request("cancel_session");
     require(auth.inputBlocked(1), "input enabled before cancel acknowledgement");
     conversation.reply({{"type", "success"}});
-    require(!auth.inputBlocked(2) && !state.authenticating && state.status == "Incorrect password", "retry state lost");
+    require(
+        !auth.inputBlocked(2) && !state.authenticating && state.status == "Sample PAM message",
+        "PAM error was overwritten"
+    );
+    auth.submit(1, "retry");
+    require(state.status.empty() && !state.statusIsError, "old PAM error was not cleared on retry");
+    conversation.request("create_session");
+    conversation.reply(
+        {{"type", "error"}, {"error_type", "auth_error"}, {"description", "pam_authenticate: AUTH_ERR"}}
+    );
+    conversation.request("cancel_session");
+    conversation.reply({{"type", "success"}});
+    require(state.status == "Incorrect password", "PAM error leaked to a new attempt");
+    auth.submit(1, "success");
+    require(state.status.empty() && !state.statusIsError, "old password error survived submission");
+    conversation.request("create_session");
+    conversation.reply({{"type", "success"}});
+    conversation.request("start_session");
+    require(
+        state.status.empty() && !state.statusIsError && state.startingSession, "old password error survived handoff"
+    );
+    conversation.reply({{"type", "success"}});
+  }
+
+  void testFaillock() {
+    Conversation conversation;
+    const auto info = [&](std::string_view text) {
+      conversation.reply({{"type", "auth_message"}, {"auth_message_type", "info"}, {"auth_message", text}});
+      require(
+          !conversation.request("post_auth_message_response").contains("response"), "PAM info received a credential"
+      );
+    };
+    const auto reject = [&] {
+      conversation.reply(
+          {{"type", "error"}, {"error_type", "auth_error"}, {"description", "pam_authenticate: AUTH_ERR"}}
+      );
+      conversation.request("cancel_session");
+      conversation.reply({{"type", "success"}});
+    };
+    conversation.auth.submit(1, "sample");
+    conversation.request("create_session");
+    info("The account is locked due to 3 failed logins.");
+    info("(2 minutes left to unlock)");
+    reject();
+    require(
+        conversation.model.state().status == "The account is locked due to 3 failed logins. (2 minutes left to unlock)",
+        "faillock INFO was overwritten"
+    );
+    conversation.auth.submit(1, "retry");
+    conversation.request("create_session");
+    info("Welcome to the test system");
+    reject();
+    require(conversation.model.state().status == "Incorrect password", "ordinary INFO masked a wrong password");
   }
 
   void testTimeout() {
@@ -231,6 +285,7 @@ namespace {
 int main() {
   try {
     testPrompts();
+    testFaillock();
     testTimeout();
     testRemovedOwnerDuringCancel();
     testDisconnect();

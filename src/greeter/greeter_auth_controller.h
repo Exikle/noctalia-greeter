@@ -47,6 +47,8 @@ private:
   bool m_authSessionStarted = false;
   bool m_hasPendingResponse = false;
   std::string m_pendingResponse;
+  std::string m_lastPamError;
+  std::string m_pamLockout;
   std::deque<AuthRequest> m_pendingReplies;
   std::function<void()> m_onExitRequested;
 };

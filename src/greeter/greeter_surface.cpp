@@ -929,6 +929,11 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   const std::string name =
       state.passwordVisible ? std::string(m_model.displayName(state.selectedUser)) : "Choose an account";
   std::string feedback = state.status == state.prompt ? "" : state.status;
+  if (m_layoutConfig.loginPresentation == greeter::LoginPresentation::Stacked
+      && feedback.empty()
+      && !state.waitingForInput
+      && (state.authenticating || state.startingSession))
+    feedback = "Signing in…";
   if (stackedLogin() && state.passwordVisible && feedback.empty())
     feedback = "Your password is required to log in";
   LoginPanelView view{
