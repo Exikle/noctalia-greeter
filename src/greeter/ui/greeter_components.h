@@ -31,6 +31,7 @@ struct LoginPanelView {
   bool minimal = false;
   bool stacked = false;
   bool showSubmit = true;
+  bool capsLock = false;
   bool passwordStep = true;
   bool identitySearch = false;
   bool blocked = false;
@@ -62,6 +63,8 @@ private:
   Label* m_title;
   Label* m_subtitle;
   Label* m_prompt;
+  Label* m_capsLockLabel;
+  Glyph* m_capsLockGlyph;
   Glyph* m_hostGlyph;
   std::string m_hostname;
   RectNode* m_avatar;

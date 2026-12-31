@@ -72,9 +72,9 @@ void greeter::applyComponentTransform(Node& node, const LayoutRect& bounds, cons
 void GreeterLoginPanel::applyTransform(
     const greeter::LayoutRect& bounds, const greeter::ComponentTransform& transform
 ) {
-  for (Node* node : std::array<Node*, 11>{
+  for (Node* node : std::array<Node*, 13>{
            m_nodes.background, m_nodes.input, m_nodes.submit, m_nodes.feedback, m_nodes.name, m_title, m_subtitle,
-           m_prompt, m_hostGlyph, m_avatar, m_inputFrame
+           m_prompt, m_hostGlyph, m_avatar, m_capsLockLabel, m_capsLockGlyph, m_inputFrame
        })
     greeter::applyComponentTransform(*node, bounds, transform);
 }
@@ -95,6 +95,11 @@ GreeterLoginPanel::GreeterLoginPanel(Node& scene, LoginPanelNodes nodes) : m_nod
   m_title = create<Label>(scene);
   m_subtitle = create<Label>(scene);
   m_prompt = create<Label>(scene);
+  m_capsLockLabel = create<Label>(scene);
+  m_capsLockGlyph = create<Glyph>(scene);
+  m_capsLockGlyph->setGlyph("arrow-big-up-line");
+  m_capsLockGlyph->setGlyphSize(12);
+  m_capsLockGlyph->setHitTestVisible(false);
   m_hostGlyph = create<Glyph>(scene);
   m_hostGlyph->setHitTestVisible(false);
   std::array<char, 256> hostname{};
@@ -178,6 +183,21 @@ float GreeterLoginPanel::measure(Renderer& renderer, float width, float availabl
 }
 LoginPanelGeometry
 GreeterLoginPanel::layout(Renderer& renderer, const greeter::LayoutRect& bounds, const LoginPanelView& view) {
+  const auto placeCapsLock = [&](float x, float y, float width, bool centre) {
+    const bool visible = view.capsLock && !view.identitySearch;
+    m_capsLockGlyph->setVisible(visible);
+    m_capsLockLabel->setVisible(visible);
+    if (!visible)
+      return;
+    const auto colour = colorForRole(ColorRole::Primary);
+    m_capsLockGlyph->setColor(colour);
+    m_capsLockGlyph->measure(renderer);
+    const float icon = m_capsLockGlyph->width() + 5;
+    label(m_capsLockLabel, renderer, "Caps Lock is on", 0, y, 12, colour, width - icon);
+    const float left = x + (centre ? (width - icon - m_capsLockLabel->width()) / 2 : 0);
+    m_capsLockGlyph->setPosition(left, y + (m_capsLockLabel->height() - m_capsLockGlyph->height()) / 2);
+    m_capsLockLabel->setPosition(left + icon, y);
+  };
   if (view.stacked) {
     const auto geometry = greeter::placeStackedLogin(bounds, view.showSubmit);
     const auto& [avatar, name, input, submit] = geometry;
@@ -211,6 +231,7 @@ GreeterLoginPanel::layout(Renderer& renderer, const greeter::LayoutRect& bounds,
     m_nodes.input->setInvalid(view.error);
     m_nodes.feedback->setVisible(!view.feedback.empty() && !view.identitySearch);
     m_nodes.feedback->setPosition(centre - m_nodes.feedback->width() / 2, bounds.y + 126);
+    placeCapsLock(name.x, bounds.y + 126 + std::max(18.0F, m_nodes.feedback->height()) + 3, name.width, true);
     m_nodes.submit->setVisible(submit.visible && !view.identitySearch);
     m_nodes.submit->setText("");
     m_nodes.submit->setGlyph("arrow-right");
@@ -302,6 +323,7 @@ GreeterLoginPanel::layout(Renderer& renderer, const greeter::LayoutRect& bounds,
   m_nodes.submit->setPosition(x, y + m_buttonY);
   m_nodes.submit->setSize(cw, m_buttonH);
   m_nodes.submit->layout(renderer);
+  placeCapsLock(x, y + m_buttonY + m_buttonH + 4, cw, false);
   const float avatarSize = view.minimal ? 40 : (m_dense ? 32 : 38);
   const float avatarX = x + (view.minimal ? 0 : 13), avatarY = y + m_identityY + (m_identityH - avatarSize) / 2;
   rect(m_avatar, avatarX, avatarY, avatarSize, avatarSize, colorForRole(ColorRole::Secondary, 0.14F), avatarSize / 2);

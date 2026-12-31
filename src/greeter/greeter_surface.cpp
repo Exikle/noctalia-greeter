@@ -940,6 +940,7 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
       .minimal = m_minimalLogin,
       .stacked = stackedLogin(),
       .showSubmit = state.passwordVisible,
+      .capsLock = m_capsLockActive && state.passwordVisible && state.promptType != GreetdAuthMessageType::Visible,
       .passwordStep = state.passwordVisible,
       .identitySearch = m_userMenuOpen,
       .blocked = m_auth.inputBlocked(m_viewId),
@@ -1193,6 +1194,13 @@ void GreeterSurface::layoutPowerMenu(float sw, float sh) {
     button->setPosition(x + 12, y + 52 + static_cast<float>(i) * (rowH + gap));
     button->setSize(w - 24, rowH);
     button->layout(*m_renderer);
+  }
+}
+
+void GreeterSurface::setCapsLockActive(bool active) {
+  if (m_capsLockActive != active) {
+    m_capsLockActive = active;
+    requestLayout();
   }
 }
 

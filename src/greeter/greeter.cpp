@@ -365,6 +365,7 @@ void Greeter::syncOutputWindows() {
     view.surface->setOutputIdentifier(targets[index].identifier);
     view.surface->initialize(m_renderContext.get());
     view.surface->setBatteryStatus(m_batteryStatus);
+    view.surface->setCapsLockActive(m_client->connection().keyboardLockKeysState().capsLock);
 
     view.window = std::make_unique<GreeterWindow>(*m_client, m_glSharedContext, *m_renderContext, *view.surface);
     view.surface->setWindow(view.window.get());
@@ -530,6 +531,11 @@ void Greeter::setupInputCallbacks(WaylandClient& client) {
   client.connection().setKeyboardLayoutChangeCallback([this] {
     for (auto& view : m_views)
       view.surface->setKeyboardLayoutName(m_client->connection().currentKeyboardLayoutName());
+  });
+  client.connection().setLockKeysChangeCallback([this] {
+    const bool capsLock = m_client->connection().keyboardLockKeysState().capsLock;
+    for (auto& view : m_views)
+      view.surface->setCapsLockActive(capsLock);
   });
   client.setKeyboardEventCallback([this](const KeyboardEvent& event) {
     onKeyboardEvent(event.sym, event.utf32, event.modifiers, event.pressed, event.preedit);

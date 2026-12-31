@@ -74,6 +74,7 @@ public:
   void onThemeChanged();
   void setKeyboardLayoutName(std::string name);
   void setBatteryStatus(std::optional<greeter::BatteryStatus> status);
+  void setCapsLockActive(bool active);
   void setOutputIdentifier(std::string id);
   [[nodiscard]] bool handleNavigationKey(std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers);
   void requestLayout();
@@ -221,6 +222,7 @@ private:
   Label* m_batteryLabel = nullptr;
   std::optional<greeter::BatteryStatus> m_batteryStatus;
   bool m_batteryPopupOpen = false;
+  bool m_capsLockActive = false;
   Button* m_powerMenuButton = nullptr;
   Button* m_suspendButton = nullptr;
   Box* m_powerPanel = nullptr;
