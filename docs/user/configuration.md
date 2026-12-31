@@ -307,12 +307,31 @@ x = 16
 visible = false
 ```
 
-| `[layout]` key | Values and behaviour |
+| `[layout]` key | Values and behavior |
 | --- | --- |
 | `login_mode` | `auto` (default), `full` (always show pickers), `minimal` (compact card with valid defaults; otherwise full), or `stacked` (cardless, bottom-centred avatar, account name and credentials, with the session picker at bottom left). In `stacked`, select the account name to switch users when multiple accounts are available. |
 | `clock_order` | `time-first` (default) or `date-first` (centres the built-in clock lines and gives them more space). Does not rearrange independently placed clock widgets. Use `[clock]` to set formats and sizes. |
 | `power_mode` | `menu` (default) or `buttons` (restart to firmware if supported, restart, and shut down as separate icon buttons). The buttons use `[layout.power]` placement and visibility. In both modes, firmware setup appears only if EFI advertises support for it. |
 | `show_battery` | Boolean, default `false`. Shows the system battery at the top right. Activate the icon to see its percentage and charging state. The icon is hidden when UPower is unavailable or reports no system battery. |
+| `show_wifi` | Boolean, default `false`. Shows a Wi-Fi menu when NetworkManager reports a managed Wi-Fi device. Use it to rescan and switch networks. |
+
+The following changes apply even if both status icons are off: clearer login error wording, a Caps Lock hint, display wake on lid open or input hotplug, retention of the last frame on exit, and hiding firmware setup when unsupported. The first key press, click, or touch used to wake a blanked display is swallowed instead of activating a control.
+
+### Wi-Fi permissions
+
+Saved Wi-Fi profiles that NetworkManager makes available to the greeter work without an additional grant. If a saved profile needs private credentials or a secret agent that is not available before sign-in, sign in to fix the profile. NetworkManager is not started by the greeter.
+
+To join new networks, an administrator can review and enable the optional [NetworkManager polkit rule](../../examples/49-noctalia-greeter-networkmanager.rules). The rule is not installed automatically. Adapt `greeter` to the service account if necessary and have the administrator or packager deploy the reviewed rule through their usual polkit configuration.
+
+**This is a broad grant:** the greeter account can create, read, change, and delete any system network profile, including VPN profiles and saved passwords. Anyone at the login screen can switch networks. Switching between saved profiles available to the greeter works without the rule. To revoke the grant, remove the installed copy of `49-noctalia-greeter-networkmanager.rules` from the polkit rules directory where it was deployed, or remove the equivalent grant from your managed policy. Setting `show_wifi = false` hides the menu but does not revoke the grant.
+
+The greeter does not call `Delete` or `GetSecrets`. It asks NetworkManager to save only its own new profile after that connection succeeds. With NetworkManager 1.58.1's iwd backend, NetworkManager can mirror a new profile, including its credentials, into iwd's storage (typically `/var/lib/iwd`) before the attempt succeeds. A volatile NetworkManager profile is not a guarantee of no writes to disk.
+
+Signing in never waits for Wi-Fi. A join still in progress may not be saved; if needed, join again after signing in. Open networks show a warning and newly created open profiles do not auto-connect. Unsaved enterprise networks and hidden networks cannot be joined from this menu.
+
+On networks with several access points, the password prompt stays open if another access point for the same network becomes strongest. If Wi-Fi password entry is interrupted, the greeter clears the Wi-Fi password and closes the menu. All login screens ignore typing and activation keys until you click the password field or press Tab or Escape. The notice appears above the login form without moving the password field. Clicking the password field focuses it without activating any other control. The greeter requests WPA3-Personal (SAE) when the access point advertises SAE without PSK. If the selected network changes to a PSK-capable access point before you join, the greeter asks you to choose again instead of silently changing the security mode.
+
+### Component placement
 
 Component IDs are `login`, `clock`, `branding`, `power`, `appearance`, and `keyboard`. Settings are partial overrides of built-in defaults, resolved by ID; there are no component lists or removal operations. Hide an optional component with `visible = false`.
 

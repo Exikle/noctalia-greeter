@@ -25,7 +25,7 @@ Runtime dependencies also include greetd, its PAM/account provider, D-Bus,
 linked shared libraries. Supply the platform's seat/device and session/runtime
 providers. Wayland sessions supply `wayland-sessions/*.desktop`; optional X11
 support needs `xsessions/*.desktop` and `startx` from xinit. AccountsService is
-optional for account metadata/avatars; Polkit is optional for appearance sync.
+optional for account metadata/avatars; Polkit is optional for appearance sync and for granting access to create Wi-Fi profiles at the greeter. UPower is optional for the battery indicator, and NetworkManager is optional for the Wi-Fi menu.
 
 ## Build the service integration
 
