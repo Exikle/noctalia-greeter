@@ -1,3 +1,4 @@
+#include "greeter/greeter_config_store.h"
 #include "greeter/greeter_preferences.h"
 #include "greeter/greeter_surface.h"
 #include "greeter/greeter_window.h"
@@ -480,6 +481,419 @@ namespace {
     std::puts("pointer: removed rows release capture and menu scrollbar dragging survives relayout");
   }
 
+  void testStackedFeedback(RenderContext& context, GreeterWindow& window) {
+    std::ofstream(greeter::greeterConfPath()) << "[appearance]\nhide_logo=true\n[clock]\nenabled=false\n"
+                                                 "[layout]\nlogin_mode='stacked'\npower_mode='buttons'\n";
+    GreeterModel model;
+    model.initialize();
+    GreetdClient greetd;
+    GreeterAuthController auth(model, greetd);
+    GreeterSurface view(model, auth, 5);
+    view.initialize(&context);
+    view.setWindow(&window);
+    view.setKeyboardLayoutName("English (US)");
+    constexpr std::array errors{
+        "Authentication failure", "Too many failed attempts.\nYour account is temporarily locked.",
+        "Too many failed attempts.\nYour account is temporarily locked.\nWait before trying to sign in again."
+    };
+    const auto bounds = [](const Node& node) {
+      float l, t, r, b;
+      Node::transformedBounds(&node, l, t, r, b);
+      return greeter::LayoutRect{l, t, r - l, b - t, true};
+    };
+    for (const auto& [w, h] : {std::pair{640U, 480U}, {800U, 600U}, {1280U, 800U}}) {
+      view.setCapsLockActive(false);
+      auth.setUnavailable("");
+      view.prepareFrame(w, h, true);
+      const Input* field = nullptr;
+      for (const auto& node : view.sceneRoot()->children())
+        if (node->visible() && dynamic_cast<const Input*>(node.get()))
+          field = static_cast<const Input*>(node.get());
+      require(field, "missing stacked credential field");
+      const auto idle = bounds(*field);
+      view.setCapsLockActive(true);
+      view.prepareFrame(w, h, true);
+      const auto caps = [&]() -> const Node* {
+        for (const auto& node : view.sceneRoot()->children())
+          if (const auto* label = dynamic_cast<const Label*>(node.get());
+              label && label->visible() && label->text() == "Caps Lock is on")
+            return label;
+        return nullptr;
+      };
+      require(caps(), "missing Caps Lock hint");
+      for (std::size_t index = 0; index < errors.size(); ++index) {
+        const auto* error = errors[index];
+        auth.setUnavailable(error);
+        view.prepareFrame(w, h, true);
+        const Label* feedback = nullptr;
+        std::vector<const Node*> footer;
+        for (const auto& node : view.sceneRoot()->children()) {
+          if (!node->visible())
+            continue;
+          if (const auto* label = dynamic_cast<const Label*>(node.get())) {
+            if (label->text() == error)
+              feedback = label;
+            if (label->text() == "English (US)")
+              footer.push_back(label);
+          }
+          if (const auto* button = dynamic_cast<const Button*>(node.get()); button
+              && ((button->label() && button->label()->text() == "Appearance")
+                  || (button->zIndex() == 8 && button->width() == 36)))
+            footer.push_back(button);
+        }
+        require(feedback, "missing wrapped feedback");
+        const auto& font = feedback->font();
+        const auto metrics = window.renderTarget().renderer().measureText(error, 12, font, 256, 3);
+        require(metrics.lineCount == static_cast<int>(index + 1), "feedback did not wrap to the expected lines");
+        require(caps(), "missing Caps Lock hint with feedback");
+        require(!footer.empty(), "missing footer controls");
+        for (const Node* node : std::array<const Node*, 3>{feedback, caps(), field}) {
+          const auto r = bounds(*node);
+          require(
+              r.x >= 0 && r.y >= 0 && r.x + r.width <= float(w) && r.y + r.height <= float(h),
+              "stacked feedback or credential was clipped"
+          );
+          for (const Node* control : footer)
+            require(!greeter::rectanglesOverlap(r, bounds(*control), 0), "stacked feedback overlapped the bottom row");
+        }
+        require(
+            !greeter::rectanglesOverlap(bounds(*feedback), bounds(*caps()), 0)
+                && !greeter::rectanglesOverlap(bounds(*feedback), bounds(*field), 0)
+                && !greeter::rectanglesOverlap(bounds(*caps()), bounds(*field), 0),
+            "stacked feedback, Caps Lock or the field overlapped"
+        );
+        // The one-line message fits below the field; wrapped messages depend on font metrics.
+        if (index == 0)
+          require(bounds(*feedback).y > idle.y + idle.height, "stacked feedback did not stay below the field");
+        require(feedback->textAlign() == TextAlign::Center, "stacked feedback lines were not centred");
+        require(bounds(*field).x == idle.x && bounds(*field).y == idle.y, "stacked feedback moved the field");
+        const auto capBounds = bounds(*caps());
+        const Glyph* capsGlyph = nullptr;
+        for (const auto& node : view.sceneRoot()->children())
+          if (const auto* glyph = dynamic_cast<const Glyph*>(node.get()); glyph && glyph->visible())
+            for (const auto& child : glyph->children())
+              if (const auto* content = dynamic_cast<const GlyphNode*>(child.get());
+                  content && content->codepoint() == GlyphRegistry::lookup("arrow-big-up-line"))
+                capsGlyph = glyph;
+        require(capsGlyph, "missing Caps Lock icon");
+        const auto icon = bounds(*capsGlyph);
+        require(
+            std::abs((icon.y + icon.height / 2) - (capBounds.y + capBounds.height / 2)) < 1,
+            "Caps Lock icon was not centred against its label"
+        );
+      }
+      auth.setUnavailable("");
+      view.prepareFrame(w, h, true);
+      require(bounds(*field).x == idle.x && bounds(*field).y == idle.y, "clearing stacked feedback moved the field");
+    }
+  }
+
+  void testStackedNoticeObstacles(RenderContext& context, GreeterWindow& window) {
+    struct Scenario {
+      const char* settings;
+      unsigned width, height;
+      bool banner = false, menu = false, session = false;
+    };
+    constexpr auto error =
+        "Too many failed attempts.\nYour account is temporarily locked.\nWait before trying to sign in again.";
+    const auto bounds = [](const Node& node) {
+      float l, t, r, b;
+      Node::transformedBounds(&node, l, t, r, b);
+      return greeter::LayoutRect{l, t, r - l, b - t, node.visible()};
+    };
+    for (const auto& scenario : std::array{
+             Scenario{"[clock]\nposition='above-panel'\n", 1280, 800},
+             Scenario{"[clock]\nposition='above-panel'\n", 800, 600},
+             Scenario{"[clock]\nposition='above-panel'\n", 640, 480},
+             Scenario{"[layout.login]\nscale=1.4\n", 640, 480},
+             Scenario{"[layout.login]\nanchor='top-center'\n", 800, 600},
+             Scenario{"[layout.login]\nanchor='invalid-anchor'\n", 640, 480, true},
+             Scenario{
+                 "[layout.power]\nanchor='top-center'\ny=230\n[layout.login]\nanchor='center'\n", 1280, 800, false, true
+             },
+             Scenario{"[layout.login]\nanchor='bottom-left'\n", 1280, 800, false, false, true},
+         }) {
+      greeter::config::clearConfigDiagnostics();
+      std::ofstream(greeter::greeterConfPath())
+          << "[appearance]\nhide_logo=true\n[layout]\nlogin_mode='stacked'\n"
+          << "power_mode='"
+          << (scenario.menu ? "menu" : "buttons")
+          << "'\n"
+          << scenario.settings;
+      GreeterModel model;
+      model.initialize();
+      GreetdClient greetd;
+      GreeterAuthController auth(model, greetd);
+      GreeterSurface view(model, auth, 6);
+      view.initialize(&context);
+      view.setWindow(&window);
+      view.setKeyboardLayoutName("English (US)");
+      view.prepareFrame(scenario.width, scenario.height, true);
+      const auto label = [&](std::string_view text) -> const Label* {
+        for (const auto& node : view.sceneRoot()->children())
+          if (const auto* item = dynamic_cast<const Label*>(node.get());
+              item && item->visible() && item->text() == text)
+            return item;
+        return nullptr;
+      };
+      const Input* field = nullptr;
+      for (const auto& node : view.sceneRoot()->children())
+        if (node->visible() && dynamic_cast<const Input*>(node.get()))
+          field = static_cast<const Input*>(node.get());
+      require(field, "missing obstacle fixture field");
+      const auto idle = bounds(*field);
+      auth.setUnavailable(error);
+      // The experiment controls presentation only; there is no greetd connection.
+      auto& state = const_cast<GreeterState&>(model.state());
+      state.prompt = "Enter the verification code from your authenticator application:";
+      view.setCapsLockActive(true);
+      view.prepareFrame(scenario.width, scenario.height, true);
+      const auto* feedback = label(error);
+      const auto* caps = label("Caps Lock is on");
+      const auto* prompt = label(state.prompt);
+      require(feedback && caps && prompt, "stacked obstacle fixture lost a notice");
+      if (scenario.banner)
+        require(label("Configuration errors"), "configuration error banner missing");
+      std::vector<const Node*> obstacles;
+      const auto collect = [&](const auto& self, const Node& node) -> void {
+        if (!node.visible())
+          return;
+        if (const auto* item = dynamic_cast<const Label*>(&node); item
+            && item != feedback
+            && item != caps
+            && item != prompt
+            && (item->text().find(':') != std::string::npos
+                || item->text().find(',') != std::string::npos
+                || item->text() == "Configuration errors"
+                || item->text() == "English (US)"))
+          obstacles.push_back(item);
+        for (const auto& child : node.children())
+          self(self, *child);
+      };
+      collect(collect, *view.sceneRoot());
+      require(!obstacles.empty(), "clock or footer not rendered in obstacle fixture");
+      for (const auto* item : {feedback, caps, prompt}) {
+        const auto r = bounds(*item);
+        if (r.x < 0 || r.y < 0 || r.x + r.width > float(scenario.width) || r.y + r.height > float(scenario.height)) {
+          std::fprintf(
+              stderr, "clipped %s at %ux%u: %s\n", item->text().c_str(), scenario.width, scenario.height,
+              scenario.settings
+          );
+          throw std::runtime_error("stacked notice escaped the viewport");
+        }
+        for (const auto* obstacle : obstacles)
+          if (greeter::rectanglesOverlap(r, bounds(*obstacle), 0)) {
+            std::fprintf(
+                stderr, "%s hit %s at %ux%u: %s\n", item->text().c_str(),
+                static_cast<const Label*>(obstacle)->text().c_str(), scenario.width, scenario.height, scenario.settings
+            );
+            throw std::runtime_error("stacked notice overlapped a clock, banner or footer");
+          }
+      }
+      require(
+          !greeter::rectanglesOverlap(bounds(*feedback), bounds(*caps), 0)
+              && !greeter::rectanglesOverlap(bounds(*feedback), bounds(*prompt), 0)
+              && !greeter::rectanglesOverlap(bounds(*caps), bounds(*prompt), 0),
+          "stacked notices overlapped each other"
+      );
+      require(bounds(*field).x == idle.x && bounds(*field).y == idle.y, "prompt or notice moved the credential field");
+      if (scenario.session)
+        require(bounds(*feedback).y < idle.y, "stacked feedback ignored the session picker");
+      if (scenario.menu) {
+        const Button* power = nullptr;
+        for (const auto& node : view.sceneRoot()->children())
+          if (const auto* button = dynamic_cast<const Button*>(node.get());
+              button && button->visible() && button->label() && button->label()->text() == "Power")
+            power = button;
+        require(power, "missing Power trigger");
+        const auto trigger = bounds(*power);
+        const auto before = bounds(*feedback);
+        view.onPointerEvent(trigger.x + trigger.width / 2, trigger.y + trigger.height / 2, BTN_LEFT, true);
+        view.onPointerEvent(trigger.x + trigger.width / 2, trigger.y + trigger.height / 2, BTN_LEFT, false);
+        view.prepareFrame(scenario.width, scenario.height, true);
+        const bool open = std::ranges::any_of(view.sceneRoot()->children(), [](const auto& node) {
+          return node->visible() && node->zIndex() == 102;
+        });
+        require(open, "power menu fixture did not open");
+        const bool actionOverFeedback = std::ranges::any_of(view.sceneRoot()->children(), [&](const auto& node) {
+          return node->visible() && node->zIndex() == 102 && greeter::rectanglesOverlap(before, bounds(*node), 4);
+        });
+        if (!actionOverFeedback) {
+          std::fprintf(
+              stderr, "feedback %g %g %g %g; trigger %g %g\n", before.x, before.y, before.width, before.height,
+              trigger.x, trigger.y
+          );
+          for (const auto& node : view.sceneRoot()->children())
+            if (node->visible() && node->zIndex() == 102) {
+              const auto r = bounds(*node);
+              std::fprintf(stderr, "action %g %g %g %g\n", r.x, r.y, r.width, r.height);
+            }
+          throw std::runtime_error("power popup fixture did not cross the feedback position");
+        }
+        require(bounds(*feedback).y == before.y, "power popup moved stacked feedback");
+      }
+      auth.setUnavailable("");
+      view.setCapsLockActive(false);
+      view.prepareFrame(scenario.width, scenario.height, true);
+      require(bounds(*field).x == idle.x && bounds(*field).y == idle.y, "clearing notices moved the credential field");
+    }
+    greeter::config::clearConfigDiagnostics();
+  }
+
+  void testStackedNoticeCrowding(RenderContext& context, GreeterWindow& window) {
+    struct Case {
+      const char* settings;
+      unsigned width, height;
+      bool crowded = false, battery = false, nearby = false, widget = false;
+    };
+    constexpr std::string_view widget = R"(
+[layout.power]
+anchor='bottom-center'
+y=0
+[widgets]
+widget_order=['power-button']
+[widgets.widget.power-button]
+type='button'
+placement='anchor'
+anchor='top-left'
+[widgets.widget.power-button.settings]
+label='Widget Power'
+action='power'
+)";
+    // A hidden footer with the popup opened from a widget directly over the message.
+    std::string hiddenFooter(widget);
+    const auto replace = [&](std::string_view from, std::string_view to) {
+      hiddenFooter.replace(hiddenFooter.find(from), from.size(), to);
+    };
+    replace("y=0\n", "y=0\nvisible=false\n");
+    replace("anchor='top-left'\n", "anchor='top-left'\nx=560\ny=220\n");
+    hiddenFooter += "[layout.login]\nanchor='center'\n";
+    const auto bounds = [](const Node& node) {
+      float l, t, r, b;
+      Node::transformedBounds(&node, l, t, r, b);
+      return greeter::LayoutRect{l, t, r - l, b - t, node.visible()};
+    };
+    const auto same = [&](const Node& node, const greeter::LayoutRect& before) {
+      const auto after = bounds(node);
+      return before.x == after.x && before.y == after.y && before.width == after.width && before.height == after.height;
+    };
+    for (const auto& scenario : std::array{
+             Case{"[layout.login]\nscale=2\n", 640, 480, true},
+             Case{"[layout.login]\nanchor='top-right'\nx=44\ny=20\n", 1280, 800, false, true},
+             Case{
+                 "[clock]\nposition='above-panel'\n[layout.login]\nanchor='bottom-left'\n", 1280, 800, false, false,
+                 true
+             },
+             Case{widget.data(), 1280, 800, false, false, false, true},
+             Case{hiddenFooter.c_str(), 1280, 800, false, false, false, true},
+         }) {
+      std::ofstream(greeter::greeterConfPath())
+          << "[appearance]\nhide_logo=true\n[layout]\nlogin_mode='stacked'\npower_mode='buttons'\nshow_battery="
+          << (scenario.battery ? "true" : "false")
+          << '\n'
+          << scenario.settings;
+      GreeterModel model;
+      model.initialize();
+      GreetdClient greetd;
+      GreeterAuthController auth(model, greetd);
+      GreeterSurface view(model, auth, 7);
+      view.initialize(&context);
+      view.setWindow(&window);
+      view.setWidgetsActive(true);
+      if (scenario.battery)
+        view.setBatteryStatus(greeter::BatteryStatus{68, greeter::BatteryState::Discharging});
+      const auto layout = [&] { view.prepareFrame(scenario.width, scenario.height, true); };
+      layout();
+      const Input* field = nullptr;
+      for (const auto& node : view.sceneRoot()->children())
+        if (node->visible() && dynamic_cast<const Input*>(node.get()))
+          field = static_cast<const Input*>(node.get());
+      require(field, "missing crowded fixture field");
+      const auto idle = bounds(*field);
+      auto& state = const_cast<GreeterState&>(model.state());
+      const auto* error = scenario.crowded || scenario.battery
+          ? "Too many failed attempts.\nYour account is temporarily locked.\nWait before trying to sign in again."
+          : "Incorrect password";
+      auth.setUnavailable(error);
+      if (scenario.crowded || scenario.battery)
+        state.prompt = "Enter the verification code from your authenticator application:\nVerification code:";
+      layout();
+      const auto findLabel = [&](const auto& self, const Node& node, std::string_view text) -> const Label* {
+        if (!node.visible())
+          return nullptr;
+        if (const auto* label = dynamic_cast<const Label*>(&node); label && label->text() == text)
+          return label;
+        for (const auto& child : node.children())
+          if (const auto* label = self(self, *child, text))
+            return label;
+        return nullptr;
+      };
+      const auto* feedback = findLabel(findLabel, *view.sceneRoot(), error);
+      const auto* prompt = state.prompt.empty() ? nullptr : findLabel(findLabel, *view.sceneRoot(), state.prompt);
+      const auto onScreen = [&](const Node& node) {
+        const auto r = bounds(node);
+        return r.x >= -.01F
+            && r.y >= -.01F
+            && r.x + r.width <= static_cast<float>(scenario.width) + .01F
+            && r.y + r.height <= static_cast<float>(scenario.height) + .01F;
+      };
+      if (scenario.crowded) {
+        const auto onTop = [&](const Node* node) {
+          return node
+              && onScreen(*node)
+              && node->zIndex() > field->zIndex()
+              && !greeter::rectanglesOverlap(bounds(*node), idle, 0);
+        };
+        require(onTop(feedback), "crowded login lost or clipped the lockout message");
+        require(onTop(prompt), "crowded login lost or clipped the PAM prompt");
+        require(
+            !greeter::rectanglesOverlap(bounds(*feedback), bounds(*prompt), 0), "critical login notices overlapped"
+        );
+      }
+      require(feedback, "missing crowding fixture feedback");
+      if (scenario.battery) {
+        const Node* status = nullptr;
+        for (const auto& node : view.sceneRoot()->children())
+          if (node->visible() && node->zIndex() == 8 && node->width() == 48 && node->height() == 36)
+            status = node.get();
+        require(status && prompt, "missing battery or prompt in status obstacle fixture");
+        require(
+            !greeter::rectanglesOverlap(bounds(*prompt), bounds(*status), 0)
+                && !greeter::rectanglesOverlap(bounds(*feedback), bounds(*status), 0),
+            "stacked notices overlapped the status icons"
+        );
+      }
+      const auto before = bounds(*feedback);
+      if (scenario.nearby)
+        require(before.y > idle.y && before.y - idle.y - idle.height <= 64, "feedback landed far from the field");
+      if (scenario.widget) {
+        const auto* trigger = findLabel(findLabel, *view.sceneRoot(), "Widget Power");
+        require(trigger, "missing desktop Power widget");
+        const auto spot = bounds(*trigger);
+        view.onPointerEvent(spot.x + spot.width / 2, spot.y + spot.height / 2, BTN_LEFT, true);
+        view.onPointerEvent(spot.x + spot.width / 2, spot.y + spot.height / 2, BTN_LEFT, false);
+        layout();
+        require(
+            std::ranges::any_of(
+                view.sceneRoot()->children(), [](const auto& node) { return node->zIndex() == 100 && node->visible(); }
+            ),
+            "desktop Power widget did not open the popup"
+        );
+        require(same(*feedback, before), "desktop Power popup moved stacked feedback");
+      }
+      const auto promptBefore = prompt ? bounds(*prompt) : greeter::LayoutRect{};
+      for (int i = 0; i < 3; ++i) {
+        layout();
+        require(same(*feedback, before) && (!prompt || same(*prompt, promptBefore)), "stacked notices drifted");
+        require(same(*field, idle), "stacked notices moved the credential field");
+      }
+      auth.setUnavailable("");
+      state.prompt.clear();
+      layout();
+      require(same(*field, idle), "clearing crowded notices moved the field");
+    }
+  }
+
   void testFrameLoop() {
     initializeGreeterLibrary();
     WaylandClient client;
@@ -671,6 +1085,15 @@ namespace {
           "stacked prompt visibility did not distinguish PAM password from other prompts"
       );
     }
+    view.prompt = "Password:";
+    view.feedback = stackedPasswordHint;
+    const auto idleHeight = panel.measure(renderer, 280, 520, view);
+    view.error = true;
+    view.feedback =
+        "Too many failed attempts. Your account is temporarily locked. Wait before trying to sign in again.";
+    require(panel.measure(renderer, 280, 520, view) == idleHeight, "stacked PAM feedback moved the login controls");
+    view.capsLock = true;
+    require(panel.measure(renderer, 280, 520, view) == idleHeight, "Caps Lock moved the login controls");
     std::ofstream(greeter::greeterConfPath(), std::ios::app) << "power_mode='buttons'\n";
     GreeterSurface direct(model, auth, 4);
     direct.initialize(&context);
@@ -732,6 +1155,9 @@ namespace {
           readActions() == std::vector<std::string>{action}, "direct power button ran the wrong action or ran twice"
       );
     }
+    testStackedFeedback(context, window);
+    testStackedNoticeObstacles(context, window);
+    testStackedNoticeCrowding(context, window);
     std::puts("frame loop: startup, animation, redraw/layout, idle, and restart passed");
   }
 

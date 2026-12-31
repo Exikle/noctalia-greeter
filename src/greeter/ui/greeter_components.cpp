@@ -17,7 +17,9 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <unistd.h>
+#include <vector>
 
 namespace {
   template <class T> T* create(Node& scene, int z = 6) {
@@ -79,6 +81,8 @@ void GreeterLoginPanel::applyTransform(
     greeter::applyComponentTransform(*node, bounds, transform);
 }
 
+std::array<const Node*, 2> GreeterChrome::keyboardNodes() const { return {m_keyboard, m_keyboardGlyph}; }
+
 void GreeterChrome::applyKeyboardTransform(
     const greeter::LayoutRect& bounds, const greeter::ComponentTransform& transform
 ) {
@@ -134,6 +138,7 @@ void GreeterLoginPanel::updateInputFrame() {
 }
 
 float GreeterLoginPanel::measure(Renderer& renderer, float width, float availableHeight, const LoginPanelView& view) {
+  m_nodes.feedback->setTextAlign(view.stacked ? TextAlign::Center : TextAlign::Start);
   if (view.stacked) {
     label(
         m_prompt, renderer, view.prompt, 0, 0, 13, colorForRole(ColorRole::OnSurface), width - 24, FontWeight::Medium, 2
@@ -142,7 +147,12 @@ float GreeterLoginPanel::measure(Renderer& renderer, float width, float availabl
         m_nodes.feedback, renderer, view.feedback, 0, 0, 12,
         colorForRole(view.error ? ColorRole::Error : ColorRole::OnSurfaceVariant), width - 24, FontWeight::Medium, 3
     );
-    return 126 + std::max(18.0F, m_nodes.feedback->height());
+    // Wrapped feedback extends below the form; keep the approved idle geometry.
+    if (!view.passwordStep)
+      return 144;
+    const auto idle = renderer.measureText(stackedPasswordHint, 12, m_nodes.feedback->font(), width - 24, 3);
+    const float idleHeight = std::max(idle.bottom - idle.top, idle.inkBottom - idle.inkTop);
+    return 126 + std::max(18.0F, std::round(idleHeight));
   }
   m_dense = availableHeight < 600;
   m_padding = view.minimal || m_dense ? 24 : 32;
@@ -181,6 +191,101 @@ float GreeterLoginPanel::measure(Renderer& renderer, float width, float availabl
   }
   return m_buttonY + m_buttonH + m_padding;
 }
+void GreeterLoginPanel::placeStackedNotices(float width, float height, std::initializer_list<const Node*> controls) {
+  using greeter::LayoutRect;
+  constexpr float gap = 4;
+  const auto rect = [](const Node& node) {
+    float left, top, right, bottom;
+    Node::transformedBounds(&node, left, top, right, bottom);
+    return LayoutRect{left, top, right - left, bottom - top, node.visible()};
+  };
+  std::vector<LayoutRect> occupied;
+  for (const auto* node : controls)
+    if (node && node->visible())
+      occupied.push_back(rect(*node));
+  const auto fits = [&](const LayoutRect& row, const std::vector<LayoutRect>& obstacles) {
+    return row.x >= 0
+        && row.x + row.width <= width
+        && row.y >= 0
+        && row.y + row.height <= height
+        && std::ranges::none_of(obstacles, [&](const auto& obstacle) {
+             return greeter::rectanglesOverlap(row, obstacle, gap);
+           });
+  };
+  const auto place = [&](LayoutRect row, const std::vector<LayoutRect>& obstacles) -> std::optional<float> {
+    if (fits(row, obstacles))
+      return row.y;
+    const float preferred = row.y;
+    const auto fitsAt = [&](float y) {
+      row.y = y;
+      return fits(row, obstacles);
+    };
+    std::optional<float> best;
+    for (const auto& obstacle : obstacles) {
+      for (const float y : {obstacle.y - gap - row.height, obstacle.y + obstacle.height + gap})
+        if (fitsAt(y) && (!best || std::abs(y - preferred) < std::abs(*best - preferred)))
+          best = y;
+    }
+    for (const float y : {0.0F, height - row.height})
+      if (fitsAt(y) && (!best || std::abs(y - preferred) < std::abs(*best - preferred)))
+        best = y;
+    return best;
+  };
+  const auto move = [](Node& node, float dy, float dx = 0) {
+    float x0, y0, x1, y1;
+    Node::mapFromScene(node.parent(), 0, 0, x0, y0);
+    Node::mapFromScene(node.parent(), dx, dy, x1, y1);
+    node.setTranslate(node.translateX() + x1 - x0, node.translateY() + y1 - y0);
+  };
+  const auto field = rect(*m_nodes.input);
+  occupied.push_back(rect(*m_avatar));
+  occupied.push_back(rect(*m_nodes.name));
+  occupied.push_back(field);
+  occupied.push_back(rect(*m_nodes.submit));
+  std::vector<LayoutRect> critical{field};
+  const auto placeText = [&](Node& node) {
+    if (!node.visible())
+      return;
+    auto row = rect(node);
+    const float scale = std::min({1.0F, width / std::max(1.0F, row.width), height / std::max(1.0F, row.height)});
+    if (scale < 1) {
+      node.setScale(node.scaleX() * scale, node.scaleY() * scale);
+      row = rect(node);
+    }
+    auto target = row;
+    target.x = std::clamp(row.x, 0.0F, std::max(0.0F, width - row.width));
+    auto y = place(target, occupied);
+    // Taller messages may sit farther away before a nearby overlap is preferred.
+    const float reach = 128 + 4 * row.height;
+    if (!y || std::max(*y - field.y - field.height, field.y - *y - row.height) > reach) {
+      // Errors and prompts are never hidden: cover other controls, but not the field if possible.
+      target.y = std::clamp(row.y, 0.0F, std::max(0.0F, height - row.height));
+      y = place(target, critical).value_or(target.y);
+      node.setZIndex(11);
+    }
+    move(node, *y - row.y, target.x - row.x);
+    occupied.push_back(rect(node));
+    critical.push_back(occupied.back());
+  };
+  placeText(*m_prompt);
+  placeText(*m_nodes.feedback);
+  if (m_capsLockLabel->visible()) {
+    const auto label = rect(*m_capsLockLabel), glyph = rect(*m_capsLockGlyph);
+    const float x = std::min(label.x, glyph.x), y = std::min(label.y, glyph.y);
+    const LayoutRect row{
+        x, y, std::max(label.x + label.width, glyph.x + glyph.width) - x,
+        std::max(label.y + label.height, glyph.y + glyph.height) - y, true
+    };
+    if (const auto top = place(row, occupied)) {
+      move(*m_capsLockLabel, *top - y);
+      move(*m_capsLockGlyph, *top - y);
+    } else {
+      m_capsLockLabel->setVisible(false);
+      m_capsLockGlyph->setVisible(false);
+    }
+  }
+}
+
 LoginPanelGeometry
 GreeterLoginPanel::layout(Renderer& renderer, const greeter::LayoutRect& bounds, const LoginPanelView& view) {
   const auto placeCapsLock = [&](float x, float y, float width, bool centre) {
@@ -198,6 +303,8 @@ GreeterLoginPanel::layout(Renderer& renderer, const greeter::LayoutRect& bounds,
     m_capsLockGlyph->setPosition(left, y + (m_capsLockLabel->height() - m_capsLockGlyph->height()) / 2);
     m_capsLockLabel->setPosition(left + icon, y);
   };
+  m_prompt->setZIndex(6);
+  m_nodes.feedback->setZIndex(6);
   if (view.stacked) {
     const auto geometry = greeter::placeStackedLogin(bounds, view.showSubmit);
     const auto& [avatar, name, input, submit] = geometry;
@@ -230,8 +337,15 @@ GreeterLoginPanel::layout(Renderer& renderer, const greeter::LayoutRect& bounds,
     m_nodes.input->layout(renderer);
     m_nodes.input->setInvalid(view.error);
     m_nodes.feedback->setVisible(!view.feedback.empty() && !view.identitySearch);
+    const float aboveForm = avatar.y - (m_prompt->visible() ? m_prompt->height() + 5 : 0);
+    placeCapsLock(name.x, 0, name.width, true);
+    if (m_capsLockLabel->visible()) {
+      const float top = aboveForm - 8 - std::max(m_capsLockLabel->height(), m_capsLockGlyph->height());
+      const float mid = top + std::max(m_capsLockLabel->height(), m_capsLockGlyph->height()) / 2;
+      m_capsLockGlyph->setPosition(m_capsLockGlyph->x(), mid - m_capsLockGlyph->height() / 2);
+      m_capsLockLabel->setPosition(m_capsLockLabel->x(), mid - m_capsLockLabel->height() / 2);
+    }
     m_nodes.feedback->setPosition(centre - m_nodes.feedback->width() / 2, bounds.y + 126);
-    placeCapsLock(name.x, bounds.y + 126 + std::max(18.0F, m_nodes.feedback->height()) + 3, name.width, true);
     m_nodes.submit->setVisible(submit.visible && !view.identitySearch);
     m_nodes.submit->setText("");
     m_nodes.submit->setGlyph("arrow-right");

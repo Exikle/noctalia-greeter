@@ -41,7 +41,7 @@ jobs:
             wayland wayland-protocols wayland-utils \
             wlroots0.20 libinput \
             libglvnd mesa libepoxy \
-            freetype2 fontconfig \
+            freetype2 fontconfig ttf-dejavu \
             cairo pango harfbuzz \
             librsvg libxkbcommon glib2 \
             tomlplusplus nlohmann-json stb \

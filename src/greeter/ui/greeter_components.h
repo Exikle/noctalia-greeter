@@ -2,6 +2,8 @@
 
 #include "greeter/greeter_layout.h"
 
+#include <array>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 
@@ -27,6 +29,8 @@ struct LoginPanelNodes {
   Label* feedback;
   Label* name;
 };
+inline constexpr std::string_view stackedPasswordHint = "Your password is required to log in";
+
 struct LoginPanelView {
   bool minimal = false;
   bool stacked = false;
@@ -57,6 +61,7 @@ public:
   void applyTransform(const greeter::LayoutRect& bounds, const greeter::ComponentTransform& transform);
   float measure(Renderer& renderer, float width, float availableHeight, const LoginPanelView& view);
   LoginPanelGeometry layout(Renderer& renderer, const greeter::LayoutRect& rect, const LoginPanelView& view);
+  void placeStackedNotices(float width, float height, std::initializer_list<const Node*> controls);
 
 private:
   LoginPanelNodes m_nodes;
@@ -79,6 +84,7 @@ private:
 class GreeterChrome {
 public:
   explicit GreeterChrome(Node& scene);
+  std::array<const Node*, 2> keyboardNodes() const;
   void applyKeyboardTransform(const greeter::LayoutRect& bounds, const greeter::ComponentTransform& transform);
   void layout(
       Renderer& renderer, const greeter::GreeterLayout& layout, ImageNode& logo, bool hasLogo,

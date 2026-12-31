@@ -154,6 +154,10 @@ Use `just run-local` for nesting: the installed session wrapper clears inherited
 
 ## Verify a build
 
+Install a text font visible to Fontconfig before running the graphical tests,
+for example DejaVu Sans (`ttf-dejavu` on Arch or `fonts-dejavu-core` on Debian).
+The bundled icon font does not provide the text metrics these tests measure.
+
 ```sh
 meson test -C build --print-errorlogs
 meson setup build-asan --buildtype=debug -Db_sanitize=address -Db_lundef=false -Dcpp_std=c++23 -Doptimization=g

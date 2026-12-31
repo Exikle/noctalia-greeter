@@ -29,6 +29,8 @@ optional for account metadata/avatars; Polkit is optional for appearance sync.
 
 ## Build the service integration
 
+The graphical test suite requires a Fontconfig-visible text font such as DejaVu Sans.
+
 The supplied service adapters are optional; the greeter can also use an existing
 greetd service or another init, such as Shepherd. This example installs the
 default systemd adapter with the existing `greeter:greeter` account:

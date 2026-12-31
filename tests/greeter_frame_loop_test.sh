@@ -3,6 +3,10 @@ set -eu
 
 compositor=$1
 client=$2
+if ! fc-match -f '%{file}\n' 'sans-serif:charset=0041' | grep -q .; then
+  echo 'frame loop: no text font found; install a Fontconfig-visible font such as DejaVu Sans' >&2
+  exit 1
+fi
 unset WAYLAND_DISPLAY WAYLAND_SOCKET GREETD_SOCK
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/noctalia-frame-loop.XXXXXX")
 trap 'rm -rf "$test_dir"' EXIT INT TERM

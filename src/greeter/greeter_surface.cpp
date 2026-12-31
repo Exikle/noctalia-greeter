@@ -935,7 +935,7 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
       && (state.authenticating || state.startingSession))
     feedback = "Signing in…";
   if (stackedLogin() && state.passwordVisible && feedback.empty())
-    feedback = "Your password is required to log in";
+    feedback = stackedPasswordHint;
   LoginPanelView view{
       .minimal = m_minimalLogin,
       .stacked = stackedLogin(),
@@ -1065,8 +1065,9 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     m_widgetLayer->setActive(m_widgetsActive);
     reconcileWidgetInput();
   }
-  layoutPowerMenu(sw, sh);
-  if (directPowerButtons() && !m_powerMenuOpen) {
+  if (!m_powerMenuOpen)
+    layoutPowerMenu(sw, sh);
+  if (directPowerButtons()) {
     layoutPowerButtons(powerRect);
     for (auto* button : {m_firmwareButton, m_rebootButton, m_shutdownButton})
       if (button)
@@ -1076,6 +1077,20 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   rebuildSessionMenu();
   rebuildSchemeMenu();
   layoutStatusArea(sw, sh, reservedTop);
+  if (view.stacked) {
+    const auto [keyboardLabel, keyboardGlyph] = m_chromeComponent->keyboardNodes();
+    const bool direct = directPowerButtons() && powerRect.visible;
+    const bool clock = m_defaultClockGroup && m_defaultClockGroup->visible();
+    m_loginComponent->placeStackedNotices(
+        static_cast<float>(width), static_cast<float>(height),
+        {m_sessionSelectBox, keyboardLabel, keyboardGlyph, m_schemeSelectButton, m_powerMenuButton,
+         direct ? m_firmwareButton : nullptr, direct ? m_rebootButton : nullptr, direct ? m_shutdownButton : nullptr,
+         clock ? m_defaultTimeWidget : nullptr, clock ? m_defaultDateWidget : nullptr, m_configErrorBanner,
+         m_statusArea}
+    );
+  }
+  if (m_powerMenuOpen)
+    layoutPowerMenu(sw, sh);
   rebuildFocusRing();
   applyMenuHighlight();
   if (!m_isKeyboardOwner)
