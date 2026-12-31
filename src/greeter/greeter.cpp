@@ -528,15 +528,17 @@ void Greeter::setupInputCallbacks(WaylandClient& client) {
     }
   });
 
-  client.connection().setKeyboardLayoutChangeCallback([this] {
-    for (auto& view : m_views)
-      view.surface->setKeyboardLayoutName(m_client->connection().currentKeyboardLayoutName());
-  });
-  client.connection().setLockKeysChangeCallback([this] {
+  const auto refreshCapsLock = [this] {
     const bool capsLock = m_client->connection().keyboardLockKeysState().capsLock;
     for (auto& view : m_views)
       view.surface->setCapsLockActive(capsLock);
+  };
+  client.connection().setKeyboardLayoutChangeCallback([this, refreshCapsLock] {
+    for (auto& view : m_views)
+      view.surface->setKeyboardLayoutName(m_client->connection().currentKeyboardLayoutName());
+    refreshCapsLock();
   });
+  client.connection().setKeyboardModifiersCallback([refreshCapsLock](std::uint32_t) { refreshCapsLock(); });
   client.setKeyboardEventCallback([this](const KeyboardEvent& event) {
     onKeyboardEvent(event.sym, event.utf32, event.modifiers, event.pressed, event.preedit);
   });
