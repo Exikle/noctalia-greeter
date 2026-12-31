@@ -97,8 +97,12 @@ date_font_size = 19
 # All coordinates/sizes are logical pixels. Omitted fields inherit Sync, then defaults.
 [layout]
 # auto/minimal use the compact card only with a configured user and valid default session.
-# full always retains account/session pickers. Esc leaves the compact password step.
+# full always retains pickers. stacked is cardless with a bottom-left session picker.
 login_mode = "auto"
+# date-first centres the two built-in clock lines, with extra space between them.
+# clock_order = "time-first"
+# buttons shows firmware (if supported), restart and shutdown directly.
+# power_mode = "menu"
 
 # Omit these to retain responsive default placement and automatic compact width.
 # [layout.login]

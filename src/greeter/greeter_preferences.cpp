@@ -50,6 +50,10 @@ namespace {
     base.outputs.clear();
     if (preferred.loginPresentation)
       base.loginPresentation = preferred.loginPresentation;
+    if (preferred.clockArrangement)
+      base.clockArrangement = preferred.clockArrangement;
+    if (preferred.powerPresentation)
+      base.powerPresentation = preferred.powerPresentation;
     for (std::size_t i = 0; i < base.components.size(); ++i) {
       auto& target = base.components[i];
       const auto& source = preferred.components[i];
@@ -569,7 +573,9 @@ namespace greeter {
     const bool builtin = !prefs.widgets || !prefs.widgets->instances;
     GreeterWidgetProfile profile;
     profile.placeDefaultClocks = builtin;
-    const auto makeClock = [](std::string_view id, bool date) {
+    const bool dateFirst =
+        effectiveGreeterLayout(prefs, connector, identifier).clockArrangement == ClockArrangement::DateFirst;
+    const auto makeClock = [dateFirst](std::string_view id, bool date) {
       WidgetInstance widget;
       widget.id = id;
       widget.type = "clock";
@@ -577,7 +583,7 @@ namespace greeter {
       widget.settings = {
           {"format", std::string(date ? "%A, %x" : "{:%H:%M}")},
           {"font_size", date ? 19.0 : 112.0},
-          {"font_weight", std::int64_t{date ? 500 : 300}},
+          {"font_weight", std::int64_t{dateFirst ? (date ? 600 : 700) : (date ? 500 : 300)}},
           {"tight_text", true},
           {"center_text", false},
           {"background", false},

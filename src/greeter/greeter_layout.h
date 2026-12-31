@@ -11,7 +11,9 @@ namespace greeter {
   enum class GreeterComponent : unsigned { Login, Clock, Branding, Power, Appearance, Keyboard, Count };
   inline constexpr std::array<std::string_view, 6> kGreeterComponentIds{"login", "clock",      "branding",
                                                                         "power", "appearance", "keyboard"};
-  enum class LoginPresentation { Auto, Full, Minimal };
+  enum class LoginPresentation { Auto, Full, Minimal, Stacked };
+  enum class ClockArrangement { TimeFirst, DateFirst };
+  enum class PowerPresentation { Menu, Buttons };
 
   struct ComponentPlacement {
     std::optional<bool> visible;
@@ -28,10 +30,12 @@ namespace greeter {
   struct GreeterLayoutConfig {
     // Unset follows the runtime Auto default, but does not override a synced mode.
     std::optional<LoginPresentation> loginPresentation;
+    std::optional<ClockArrangement> clockArrangement;
+    std::optional<PowerPresentation> powerPresentation;
     std::array<ComponentPlacement, 6> components;
     std::map<std::string, GreeterLayoutConfig> outputs;
     bool empty() const {
-      if (loginPresentation || !outputs.empty())
+      if (loginPresentation || clockArrangement || powerPresentation || !outputs.empty())
         return false;
       for (const auto& p : components)
         if (p.visible || p.anchor || p.x || p.y || p.width || p.output || p.rotation || p.scale || p.flipX || p.flipY)
@@ -54,6 +58,15 @@ namespace greeter {
     LayoutRect bounds(GreeterComponent id) const;
     const LayoutRect& operator[](GreeterComponent id) const { return components[static_cast<unsigned>(id)]; }
   };
+
+  struct StackedLoginGeometry {
+    LayoutRect avatar, name, input, submit;
+  };
+  StackedLoginGeometry placeStackedLogin(const LayoutRect& panel, bool showSubmit);
+  float clockLineGap(ClockArrangement arrangement);
+  LayoutRect placeClockLine(
+      const LayoutRect& group, float width, float height, float otherHeight, bool date, ClockArrangement arrangement
+  );
 
   bool validLayoutAnchor(std::string_view anchor);
   bool rectanglesOverlap(const LayoutRect& a, const LayoutRect& b, float gap = 8);

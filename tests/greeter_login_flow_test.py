@@ -44,7 +44,7 @@ def reply(peer, message):
     peer.sendall(struct.pack("=I", len(payload)) + payload)
 
 
-def run_login(compositor, client, root, outcome, outputs):
+def run_login(compositor, client, root, outcome, outputs, stacked=False):
     runtime = root / "runtime"
     runtime.mkdir(exist_ok=True, mode=0o700)
     state = root / "state"
@@ -78,6 +78,8 @@ default = "noctalia-login-test"
 [session]
 last = "Noctalia Login Test"
 '''
+    if stacked:
+        original += b'\n[layout]\nlogin_mode="stacked"\nclock_order="date-first"\npower_mode="buttons"\n'
     config_path.write_bytes(original)
     env = os.environ.copy()
     for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS"):
@@ -199,6 +201,8 @@ def main():
             # startup path, as when greetd restarts the greeter after logout.
             for outcome in ("success", "success", "auth-error", "start-error"):
                 run_login(compositor, client, directory, outcome, outputs)
+        for outcome in ("auth-error", "success"):
+            run_login(compositor, client, root, outcome, 1, stacked=True)
 
 
 if __name__ == "__main__":

@@ -33,6 +33,27 @@ namespace greeter {
     const float h = transform.scale * (sine * rect.width + cosine * rect.height);
     return {rect.x + (rect.width - w) / 2, rect.y + (rect.height - h) / 2, w, h, rect.visible};
   }
+  StackedLoginGeometry placeStackedLogin(const LayoutRect& panel, bool showSubmit) {
+    const float centre = panel.x + panel.width / 2;
+    const float inputW = std::clamp(panel.width - 88, 1.0F, 160.0F);
+    return {
+        {centre - 23, panel.y, 46, 46, true},
+        {panel.x + 12, panel.y + 53, panel.width - 24, 24, true},
+        {centre - inputW / 2, panel.y + 85, inputW, 30, true},
+        {centre + inputW / 2 + 9, panel.y + 86, 28, 28, showSubmit},
+    };
+  }
+  float clockLineGap(ClockArrangement arrangement) { return arrangement == ClockArrangement::DateFirst ? 20 : 12; }
+  LayoutRect placeClockLine(
+      const LayoutRect& group, float width, float height, float otherHeight, bool date, ClockArrangement arrangement
+  ) {
+    const bool dateFirst = arrangement == ClockArrangement::DateFirst;
+    return {
+        dateFirst ? (group.width - width) / 2 : (date ? 5.0F : 0.0F),
+        date == dateFirst || otherHeight <= 0 ? 0 : otherHeight + clockLineGap(arrangement), width, height,
+        group.visible
+    };
+  }
   bool validLayoutAnchor(std::string_view anchor) {
     constexpr std::array anchors{"top-left",     "top-center",  "top-right",     "center-left", "center",
                                  "center-right", "bottom-left", "bottom-center", "bottom-right"};
@@ -77,9 +98,15 @@ namespace greeter {
     const float edge = result.narrow ? margin : std::clamp(width * 0.06F, 64.0F, 128.0F);
     const float chromeMargin = result.narrow ? margin : 48;
     const auto& login = config.components[0];
-    const float panelW = std::clamp(login.width.value_or(minimal ? 360.0F : 420.0F), 280.0F, 640.0F);
+    const bool stacked = config.loginPresentation == LoginPresentation::Stacked;
+    const float panelW = std::clamp(login.width.value_or(stacked ? 280.0F : minimal ? 360.0F : 420.0F), 280.0F, 640.0F);
     result.components[0] = anchored(
-        login.anchor.value_or(result.narrow ? "center" : "center-right"), panelW, panelHeight, width, height, edge
+        login.anchor.value_or(
+            stacked             ? "bottom-center"
+                : result.narrow ? "center"
+                                : "center-right"
+        ),
+        panelW, panelHeight, width, height, stacked ? (result.narrow ? 64.0F : 38.0F) : edge
     );
     for (unsigned i = 1; i < 6; i++) {
       const auto& settings = config.components[i];
@@ -97,7 +124,7 @@ namespace greeter {
         anchor = "top-left";
         break;
       case GreeterComponent::Power:
-        w = 88;
+        w = config.powerPresentation == PowerPresentation::Buttons ? 124 : 88;
         h = 36;
         break;
       case GreeterComponent::Appearance:
@@ -112,14 +139,17 @@ namespace greeter {
         break;
       }
       auto& rect = result.components[i];
+      const bool directFooter = config.powerPresentation == PowerPresentation::Buttons && i >= 3 && !settings.anchor;
       rect = anchored(
           settings.anchor.value_or(std::string(anchor)), settings.width.value_or(w), h, width, height,
-          i == 1 ? edge : chromeMargin
+          i == 1             ? edge
+              : directFooter ? 16
+                             : chromeMargin
       );
       if (!settings.anchor && i == 4)
-        rect.x -= 98;
+        rect.x -= directFooter ? 134 : 98;
       if (!settings.anchor && i == 5)
-        rect.x -= 248;
+        rect.x -= directFooter ? 284 : 248;
       if (!settings.anchor && i == 1 && result.narrow)
         rect.y = chromeMargin + 48;
       rect.visible = settings.visible.value_or(true)
@@ -135,7 +165,8 @@ namespace greeter {
     for (unsigned i = 0; i < 6; i++) {
       auto& rect = result.components[i];
       const auto& settings = config.components[i];
-      const float padding = i != 0 && (settings.anchor || settings.x || settings.y) ? 0 : margin;
+      const bool directFooter = config.powerPresentation == PowerPresentation::Buttons && i >= 3 && !settings.anchor;
+      const float padding = i != 0 && (settings.anchor || settings.x || settings.y) ? 0 : directFooter ? 16 : margin;
       rect.x += settings.x.value_or(0);
       rect.y += settings.y.value_or(0);
       contain(rect, width, height, padding);

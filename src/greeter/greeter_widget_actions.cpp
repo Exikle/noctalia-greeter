@@ -277,11 +277,12 @@ float GreeterSurface::measureDefaultClocks(Renderer& renderer, float width, floa
       host->layout(renderer);
     }
   };
+  const auto order = m_layoutConfig.clockArrangement.value_or(greeter::ClockArrangement::TimeFirst);
   measure(m_defaultTimeWidget, greeter::kDefaultTimeWidget, 56, 0);
-  measure(m_defaultDateWidget, greeter::kDefaultDateWidget, 14, 5);
+  measure(m_defaultDateWidget, greeter::kDefaultDateWidget, 14, order == greeter::ClockArrangement::DateFirst ? 0 : 5);
   const float timeHeight = m_defaultTimeWidget ? m_defaultTimeWidget->height() : 0;
   const float dateHeight = m_defaultDateWidget ? m_defaultDateWidget->height() : 0;
-  return timeHeight + dateHeight + (timeHeight > 0 && dateHeight > 0 ? 12 : 0);
+  return timeHeight + dateHeight + (timeHeight > 0 && dateHeight > 0 ? greeter::clockLineGap(order) : 0);
 }
 
 void GreeterSurface::layoutDefaultClocks(const greeter::GreeterLayout& layout) {
@@ -291,14 +292,16 @@ void GreeterSurface::layoutDefaultClocks(const greeter::GreeterLayout& layout) {
   m_defaultClockGroup->setPosition(rect.x, rect.y);
   m_defaultClockGroup->setSize(rect.width, rect.height);
   m_defaultClockGroup->setVisible(rect.visible);
-  if (m_defaultTimeWidget) {
-    m_defaultTimeWidget->setPosition(0, 0);
-    m_defaultTimeWidget->setVisible(rect.visible);
-  }
-  if (m_defaultDateWidget) {
-    const float timeHeight = m_defaultTimeWidget ? m_defaultTimeWidget->height() : 0;
-    m_defaultDateWidget->setPosition(5, timeHeight + (timeHeight > 0 ? 12 : 0));
-    m_defaultDateWidget->setVisible(rect.visible);
-  }
+  const auto order = m_layoutConfig.clockArrangement.value_or(greeter::ClockArrangement::TimeFirst);
+  const auto place = [&](greeter::WidgetHost* host, greeter::WidgetHost* other, bool date) {
+    if (!host)
+      return;
+    const auto line =
+        greeter::placeClockLine(rect, host->width(), host->height(), other ? other->height() : 0, date, order);
+    host->setPosition(line.x, line.y);
+    host->setVisible(line.visible);
+  };
+  place(m_defaultTimeWidget, m_defaultDateWidget, false);
+  place(m_defaultDateWidget, m_defaultTimeWidget, true);
   greeter::applyComponentTransform(*m_defaultClockGroup, rect, layout.transforms[1]);
 }

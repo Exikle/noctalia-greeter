@@ -80,6 +80,50 @@ namespace {
       );
     }
   }
+  void checkStackedLayout() {
+    using namespace greeter;
+    GreeterLayoutConfig config;
+    config.loginPresentation = LoginPresentation::Stacked;
+    config.powerPresentation = PowerPresentation::Buttons;
+    config.components[1].anchor = "top-center";
+    for (const auto [w, h] : {std::pair{1280.0F, 800.0F}, std::pair{320.0F, 520.0F}}) {
+      const auto layout = resolveGreeterLayout(config, w, h, 144, false, "", "", 140);
+      const auto panel = layout[GreeterComponent::Login];
+      const auto power = layout[GreeterComponent::Power];
+      require(power.x + power.width == w - 16 && power.y == h - 52, "power and picker footer margins differ");
+      require(layout[GreeterComponent::Appearance].y == power.y, "appearance did not align to power");
+      if (w == 320)
+        require(panel.y + panel.height < power.y, "stacked feedback overlaps the narrow footer");
+      for (bool showSubmit : {true, false}) {
+        const auto parts = placeStackedLogin(panel, showSubmit);
+        require(
+            parts.input.x + parts.input.width / 2 == parts.name.x + parts.name.width / 2,
+            "the arrow shifted the input away from the name centre"
+        );
+        require(
+            parts.submit.visible == showSubmit && parts.submit.x + parts.submit.width <= w,
+            "submit geometry does not fit the output"
+        );
+        require(
+            parts.avatar.y > h / 2 && parts.input.y + parts.input.height < h - 52,
+            "stacked login did not fit above the footer"
+        );
+      }
+      const auto group = layout[GreeterComponent::Clock];
+      const auto date = placeClockLine(group, 80, 24, 92, true, ClockArrangement::DateFirst);
+      const auto time = placeClockLine(group, 200, 92, 24, false, ClockArrangement::DateFirst);
+      require(
+          time.y - date.y - date.height == 20 && time.x + time.width / 2 == date.x + date.width / 2,
+          "date-first clock did not centre and separate the lines"
+      );
+      require(group.y + time.y + time.height <= panel.y, "clock overlapped the login");
+    }
+    const auto defaults = resolveGreeterLayout({}, 1280, 800, 468, false, "", "");
+    require(
+        defaults[GreeterComponent::Login].x == 783 && defaults[GreeterComponent::Power].width == 88,
+        "default card or power menu geometry changed"
+    );
+  }
   void checkTransforms() {
     using Id = greeter::GreeterComponent;
     for (const auto [w, h] :
@@ -169,6 +213,7 @@ int main() {
   std::filesystem::path directory;
   try {
     checkTransforms();
+    checkStackedLayout();
     checkExplicitPlacements();
     greeter::GreeterLayoutConfig defaults;
     const greeter::LayoutRect bottomTrigger{1150, 650, 88, 36, true};
@@ -369,6 +414,42 @@ visible = true
     require(
         greeter::config::loadConfig(path).layout->outputs.at("DP-2").components[0].y == 12,
         "scoped layout lost on write"
+    );
+    using namespace greeter;
+    std::ofstream(path) << "[layout]\nlogin_mode='stacked'\nclock_order='date-first'\npower_mode='buttons'\n";
+    auto modesFile = config::loadConfig(path);
+    require(modesFile.layoutValid && modesFile.layout.has_value(), "presentation keys did not parse");
+    require(config::writeConfig(path, modesFile), "presentation write failed");
+    auto modes = config::loadConfig(path).layout;
+    require(
+        modes
+            && modes->loginPresentation == LoginPresentation::Stacked
+            && modes->clockArrangement == ClockArrangement::DateFirst
+            && modes->powerPresentation == PowerPresentation::Buttons,
+        "layout presentation keys lost on write"
+    );
+    auto syncPath = directory / "sync.toml";
+    std::filesystem::copy_file(path, syncPath, std::filesystem::copy_options::overwrite_existing);
+    std::ofstream(path) << "[layout]\npower_mode='menu'\n";
+    auto modesPrefs = loadGreeterPreferences();
+    require(
+        modesPrefs.layout.powerPresentation == PowerPresentation::Menu
+            && modesPrefs.layout.clockArrangement == ClockArrangement::DateFirst
+            && saveGreeterPreferences(modesPrefs),
+        "layout presentation precedence or preference save failed"
+    );
+    require(
+        config::loadSync(syncPath).layout->powerPresentation == PowerPresentation::Buttons,
+        "preference save removed synced power presentation"
+    );
+    std::ofstream(path) << "[layout]\nlogin_mode='invalid'\nclock_order=true\npower_mode=1\n";
+    const auto invalid = config::loadConfig(path);
+    require(
+        !invalid.layoutValid
+            && !invalid.layout->loginPresentation
+            && !invalid.layout->clockArrangement
+            && !invalid.layout->powerPresentation,
+        "invalid layout presentation keys were accepted"
     );
     std::filesystem::remove_all(directory);
     std::puts("layout: bounds, overlap, output matching, invalid-field fallback, round trip and precedence passed");

@@ -2,6 +2,7 @@
 
 #include "render/core/renderer.h"
 #include "render/scene/image_node.h"
+#include "render/scene/input_area.h"
 #include "render/scene/node.h"
 #include "render/scene/rect_node.h"
 #include "ui/controls/box.h"
@@ -71,9 +72,9 @@ void greeter::applyComponentTransform(Node& node, const LayoutRect& bounds, cons
 void GreeterLoginPanel::applyTransform(
     const greeter::LayoutRect& bounds, const greeter::ComponentTransform& transform
 ) {
-  for (Node* node : std::array<Node*, 10>{
+  for (Node* node : std::array<Node*, 11>{
            m_nodes.background, m_nodes.input, m_nodes.submit, m_nodes.feedback, m_nodes.name, m_title, m_subtitle,
-           m_prompt, m_hostGlyph, m_avatar
+           m_prompt, m_hostGlyph, m_avatar, m_inputFrame
        })
     greeter::applyComponentTransform(*node, bounds, transform);
 }
@@ -86,6 +87,11 @@ void GreeterChrome::applyKeyboardTransform(
 }
 
 GreeterLoginPanel::GreeterLoginPanel(Node& scene, LoginPanelNodes nodes) : m_nodes(nodes) {
+  m_inputFrame = create<RectNode>(scene, 5);
+  m_inputFrame->setHitTestVisible(false);
+  m_inputFrame->setVisible(false);
+  m_nodes.input->setOnFocusGain([this] { updateInputFrame(); });
+  m_nodes.input->setOnFocusLoss([this] { updateInputFrame(); });
   m_title = create<Label>(scene);
   m_subtitle = create<Label>(scene);
   m_prompt = create<Label>(scene);
@@ -98,7 +104,41 @@ GreeterLoginPanel::GreeterLoginPanel(Node& scene, LoginPanelNodes nodes) : m_nod
   m_avatar->setHitTestVisible(false);
   m_nodes.background->setZIndex(4);
 }
+GreeterLoginPanel::~GreeterLoginPanel() {
+  m_nodes.input->setOnFocusGain({});
+  m_nodes.input->setOnFocusLoss({});
+}
+
+void GreeterLoginPanel::updateInputFrame() {
+  const bool focused = m_nodes.input->inputArea()->focused();
+  auto fill = colorForRole(ColorRole::OnSurface);
+  fill.a *= .28F;
+  m_inputFrame->setStyle(
+      {.fill = fill,
+       .border = colorForRole(
+           m_inputError  ? ColorRole::Error
+               : focused ? ColorRole::Secondary
+                         : ColorRole::OutlineVariant
+       ),
+       .radius = m_inputFrame->height() / 2,
+       .borderWidth = focused             ? Style::focusRingWidth
+           : Style::inputBordersEnabled() ? Style::borderWidth
+                                          : 0,
+       .shadowExclusionRadius = {}}
+  );
+}
+
 float GreeterLoginPanel::measure(Renderer& renderer, float width, float availableHeight, const LoginPanelView& view) {
+  if (view.stacked) {
+    label(
+        m_prompt, renderer, view.prompt, 0, 0, 13, colorForRole(ColorRole::OnSurface), width - 24, FontWeight::Medium, 2
+    );
+    label(
+        m_nodes.feedback, renderer, view.feedback, 0, 0, 12,
+        colorForRole(view.error ? ColorRole::Error : ColorRole::OnSurfaceVariant), width - 24, FontWeight::Medium, 3
+    );
+    return 126 + std::max(18.0F, m_nodes.feedback->height());
+  }
   m_dense = availableHeight < 600;
   m_padding = view.minimal || m_dense ? 24 : 32;
   const float contentW = std::max(1.0F, width - 2 * m_padding);
@@ -138,6 +178,63 @@ float GreeterLoginPanel::measure(Renderer& renderer, float width, float availabl
 }
 LoginPanelGeometry
 GreeterLoginPanel::layout(Renderer& renderer, const greeter::LayoutRect& bounds, const LoginPanelView& view) {
+  if (view.stacked) {
+    const auto geometry = greeter::placeStackedLogin(bounds, view.showSubmit);
+    const auto& [avatar, name, input, submit] = geometry;
+    const float centre = name.x + name.width / 2;
+    for (Node* n : std::array<Node*, 4>{m_nodes.background, m_title, m_subtitle, m_hostGlyph})
+      n->setVisible(false);
+    label(
+        m_nodes.name, renderer, view.name, 0, 0, 16, colorForRole(ColorRole::OnSurface), name.width, FontWeight::Bold
+    );
+    m_nodes.name->setPosition(centre - m_nodes.name->width() / 2, name.y + (name.height - m_nodes.name->height()) / 2);
+    m_nodes.name->setVisible(!view.identitySearch);
+    auto prompt = std::string_view(view.prompt);
+    const auto last = prompt.find_last_not_of(" \t\r\n");
+    prompt = last == std::string_view::npos ? std::string_view{} : prompt.substr(0, last + 1);
+    const bool showPrompt = view.passwordStep && !prompt.empty() && prompt != "Password" && prompt != "Password:";
+    m_prompt->setVisible(showPrompt && !view.identitySearch);
+    m_prompt->setPosition(centre - m_prompt->width() / 2, avatar.y - m_prompt->height() - 5);
+    m_nodes.input->setVisible(view.passwordStep && !view.identitySearch);
+    m_nodes.input->setControlHeight(input.height);
+    m_nodes.input->setFontSize(14);
+    m_nodes.input->setHorizontalPadding(9);
+    m_nodes.input->setFrameVisible(false);
+    m_inputFrame->setVisible(m_nodes.input->visible());
+    m_inputFrame->setPosition(input.x, input.y);
+    m_inputFrame->setSize(input.width, input.height);
+    m_inputError = view.error;
+    updateInputFrame();
+    m_nodes.input->setPosition(input.x, input.y);
+    m_nodes.input->setSize(input.width, input.height);
+    m_nodes.input->layout(renderer);
+    m_nodes.input->setInvalid(view.error);
+    m_nodes.feedback->setVisible(!view.feedback.empty() && !view.identitySearch);
+    m_nodes.feedback->setPosition(centre - m_nodes.feedback->width() / 2, bounds.y + 126);
+    m_nodes.submit->setVisible(submit.visible && !view.identitySearch);
+    m_nodes.submit->setText("");
+    m_nodes.submit->setGlyph("arrow-right");
+    m_nodes.submit->setGlyphSize(16);
+    m_nodes.submit->setTooltip("Sign in");
+    m_nodes.submit->setVariant(ButtonVariant::Outline);
+    auto submitPalette = Button::defaultPalette(ButtonVariant::Outline);
+    submitPalette.normal.bg = clearColorSpec();
+    submitPalette.normal.border = colorSpecFromRole(ColorRole::OnSurface);
+    submitPalette.hover.border = submitPalette.normal.border;
+    m_nodes.submit->setCustomPalette(submitPalette);
+    m_nodes.submit->setPadding(0);
+    m_nodes.submit->setControlHeight(submit.height);
+    m_nodes.submit->setRadius(submit.height / 2);
+    m_nodes.submit->setPosition(submit.x, submit.y);
+    m_nodes.submit->setSize(submit.width, submit.height);
+    m_nodes.submit->layout(renderer);
+    rect(
+        m_avatar, avatar.x, avatar.y, avatar.width, avatar.height, colorForRole(ColorRole::Secondary, .14F),
+        avatar.width / 2 / Style::cornerRadiusScale()
+    );
+    m_avatar->setVisible(!view.identitySearch);
+    return {name, {}, avatar.x, avatar.y, avatar.width};
+  }
   const float x = bounds.x + m_padding, y = bounds.y, cw = bounds.width - 2 * m_padding;
   m_nodes.background->setVisible(true);
   m_nodes.background->setPosition(bounds.x, y);
@@ -187,6 +284,8 @@ GreeterLoginPanel::layout(Renderer& renderer, const greeter::LayoutRect& bounds,
   m_nodes.input->setVisible(view.passwordStep || !view.minimal);
   m_nodes.input->setControlHeight(m_inputH);
   m_nodes.input->setFontSize(15);
+  m_inputFrame->setVisible(false);
+  m_nodes.input->setFrameVisible(true);
   m_nodes.input->setFrameRadius(12 * Style::cornerRadiusScale());
   m_nodes.input->setPosition(x, y + m_inputY);
   m_nodes.input->setSize(cw, m_inputH);

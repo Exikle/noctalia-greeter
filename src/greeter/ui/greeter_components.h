@@ -29,6 +29,8 @@ struct LoginPanelNodes {
 };
 struct LoginPanelView {
   bool minimal = false;
+  bool stacked = false;
+  bool showSubmit = true;
   bool passwordStep = true;
   bool identitySearch = false;
   bool blocked = false;
@@ -50,6 +52,7 @@ struct LoginPanelGeometry {
 class GreeterLoginPanel {
 public:
   GreeterLoginPanel(Node& scene, LoginPanelNodes nodes);
+  ~GreeterLoginPanel();
   void applyTransform(const greeter::LayoutRect& bounds, const greeter::ComponentTransform& transform);
   float measure(Renderer& renderer, float width, float availableHeight, const LoginPanelView& view);
   LoginPanelGeometry layout(Renderer& renderer, const greeter::LayoutRect& rect, const LoginPanelView& view);
@@ -62,6 +65,9 @@ private:
   Glyph* m_hostGlyph;
   std::string m_hostname;
   RectNode* m_avatar;
+  RectNode* m_inputFrame;
+  bool m_inputError = false;
+  void updateInputFrame();
   float m_padding = 32, m_inputY = 225, m_inputH = 48, m_promptY = 200, m_identityY = 112, m_identityH = 64;
   float m_sessionY = 332, m_buttonY = 388, m_feedbackY = 285, m_buttonH = 48;
   bool m_dense = false;

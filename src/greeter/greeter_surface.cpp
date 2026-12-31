@@ -623,6 +623,7 @@ void GreeterSurface::syncModel(bool closeSelectionMenus) {
   m_passwordField->setPlaceholder(
       !state.passwordVisible                                                            ? "Choose an account first"
           : state.waitingForInput && state.promptType == GreetdAuthMessageType::Visible ? "Enter your response"
+          : stackedLogin()                                                              ? "Enter Password"
                                                                                         : "Enter your password"
   );
   m_statusLabel->setText(state.status);
@@ -851,8 +852,15 @@ void GreeterSurface::enterPasswordStep(std::size_t userIndex) {
   commitImmediateFrame(true);
 }
 
+bool GreeterSurface::stackedLogin() const noexcept {
+  return m_layoutConfig.loginPresentation == greeter::LoginPresentation::Stacked;
+}
+bool GreeterSurface::directPowerButtons() const noexcept {
+  return m_layoutConfig.powerPresentation == greeter::PowerPresentation::Buttons;
+}
 bool GreeterSurface::minimalLogin() const {
-  return m_layoutConfig.loginPresentation != greeter::LoginPresentation::Full
+  return !stackedLogin()
+      && m_layoutConfig.loginPresentation != greeter::LoginPresentation::Full
       && m_model.hasConfiguredDefaults()
       && m_model.state().passwordVisible;
 }
@@ -915,9 +923,13 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   const bool busy = state.authenticating && !state.waitingForInput;
   const std::string name =
       state.passwordVisible ? std::string(m_model.displayName(state.selectedUser)) : "Choose an account";
-  const std::string feedback = state.status == state.prompt ? "" : state.status;
+  std::string feedback = state.status == state.prompt ? "" : state.status;
+  if (stackedLogin() && state.passwordVisible && feedback.empty())
+    feedback = "Your password is required to log in";
   LoginPanelView view{
       .minimal = m_minimalLogin,
+      .stacked = stackedLogin(),
+      .showSubmit = state.passwordVisible,
       .passwordStep = state.passwordVisible,
       .identitySearch = m_userMenuOpen,
       .blocked = m_auth.inputBlocked(m_viewId),
@@ -932,7 +944,15 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   using Id = greeter::GreeterComponent;
   auto& login = settings.components[0];
   const float pw = std::min(
-      std::clamp(login.width.value_or(m_minimalLogin ? 360.0F : 420.0F), 280.0F, 640.0F), std::max(1.0F, sw - 32)
+      std::clamp(
+          login.width.value_or(
+              view.stacked         ? 280.0F
+                  : m_minimalLogin ? 360.0F
+                                   : 420.0F
+          ),
+          280.0F, 640.0F
+      ),
+      std::max(1.0F, sw - 32)
   );
   const float availableH = std::max(1.0F, sh - reservedTop - 32);
   const float ph = m_loginComponent->measure(renderer, pw, availableH, view);
@@ -959,7 +979,18 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     layoutPanelUserSelector(
         geometry.identity.x, geometry.identity.y, geometry.identity.width, geometry.identity.height
     );
-    layoutPanelSessionSelector(geometry.session.x, geometry.session.y, geometry.session.width, geometry.session.height);
+    if (view.stacked) {
+      const float sessionWidth =
+          std::min(sw / 2 - 16, renderer.measureText(m_sessionSelectLabel->text(), 14).width + 52);
+      const auto power = layout[Id::Power];
+      const float y =
+          directPowerButtons() && power.visible && power.y >= sh / 2 ? power.y + (power.height - 36) / 2 : sh - 52;
+      layoutPanelSessionSelector(16, y, sessionWidth, 36);
+    } else {
+      layoutPanelSessionSelector(
+          geometry.session.x, geometry.session.y, geometry.session.width, geometry.session.height
+      );
+    }
   }
   layoutUserAvatar(renderer, geometry.avatarX, geometry.avatarY, geometry.avatarSize);
   if (m_userMenuOpen) {
@@ -983,8 +1014,8 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     clearSchemeMenu();
   }
   const auto& powerRect = layout[Id::Power];
-  m_powerMenuButton->setVisible(powerRect.visible);
-  if (powerRect.visible) {
+  m_powerMenuButton->setVisible(powerRect.visible && !directPowerButtons());
+  if (m_powerMenuButton->visible()) {
     m_powerMenuButton->setPosition(powerRect.x, powerRect.y);
     m_powerMenuButton->setSize(powerRect.width, powerRect.height);
     m_powerMenuButton->setControlHeight(powerRect.height);
@@ -999,12 +1030,19 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   m_loginComponent->applyTransform(layout[Id::Login], layout.transforms[0]);
   transformNodes(
       Id::Login,
-      std::array<Node*, 14>{
+      std::array<Node*, 8>{
           m_userSelectBox, m_userSelectLabel, m_userSelectGlyph, m_userSelectArea, m_userMenuSearchField,
-          m_userSecondaryLabel, m_sessionSelectBox, m_sessionSelectLabel, m_sessionSelectGlyph, m_sessionSelectArea,
-          m_sessionCaptionLabel, m_panelDivider, m_headerUserGlyph, m_headerUserAvatar
+          m_userSecondaryLabel, m_headerUserGlyph, m_headerUserAvatar
       }
   );
+  if (!view.stacked)
+    transformNodes(
+        Id::Login,
+        std::array<Node*, 6>{
+            m_sessionSelectBox, m_sessionSelectLabel, m_sessionSelectGlyph, m_sessionSelectArea, m_sessionCaptionLabel,
+            m_panelDivider
+        }
+    );
   layoutDefaultClocks(layout);
   transformNodes(Id::Branding, std::array<Node*, 1>{m_brandLogo});
   transformNodes(Id::Power, std::array<Node*, 1>{m_powerMenuButton});
@@ -1017,6 +1055,12 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
     reconcileWidgetInput();
   }
   layoutPowerMenu(sw, sh);
+  if (directPowerButtons() && !m_powerMenuOpen) {
+    layoutPowerButtons(powerRect);
+    for (auto* button : {m_firmwareButton, m_rebootButton, m_shutdownButton})
+      if (button)
+        transformNodes(Id::Power, std::array<Node*, 1>{button});
+  }
   rebuildUserMenu();
   rebuildSessionMenu();
   rebuildSchemeMenu();
@@ -1059,7 +1103,8 @@ void GreeterSurface::closePowerMenu(bool restoreTriggerFocus) {
   requestLayout();
 }
 void GreeterSurface::requestPowerAction(int action) {
-  closePowerMenu(false);
+  if (!directPowerButtons() || m_powerMenuOpen)
+    closePowerMenu(false);
   if (action == 1)
     power::suspend();
   else if (action == 2)
@@ -1117,6 +1162,17 @@ void GreeterSurface::layoutPowerMenu(float sw, float sh) {
   for (std::size_t i = 0; i < actions.size(); i++) {
     auto* button = actions[i];
     button->setVisible(true);
+    if (directPowerButtons() && button != m_suspendButton) {
+      button->setText(
+          button == m_firmwareButton     ? "Restart to firmware"
+              : button == m_rebootButton ? power::syncedActionLabel("reboot").value_or("Restart")
+                                         : power::syncedActionLabel("shutdown").value_or("Shut down")
+      );
+      button->setPadding(Style::spaceSm, Style::spaceMd);
+      button->setTranslate(0, 0);
+      button->setScale(1);
+      button->setRotation(0);
+    }
     button->setZIndex(102);
     button->setVariant(ButtonVariant::Ghost);
     button->setContentAlign(ButtonContentAlign::Start);
@@ -1126,6 +1182,32 @@ void GreeterSurface::layoutPowerMenu(float sw, float sh) {
     button->setPosition(x + 12, y + 52 + static_cast<float>(i) * (rowH + gap));
     button->setSize(w - 24, rowH);
     button->layout(*m_renderer);
+  }
+}
+
+void GreeterSurface::layoutPowerButtons(const greeter::LayoutRect& rect) {
+  if (!rect.visible)
+    return;
+  const float size = std::min(rect.height, rect.width / 3);
+  float right = rect.x + rect.width;
+  for (auto [button, action] :
+       {std::pair{m_shutdownButton, "shutdown"}, std::pair{m_rebootButton, "reboot"},
+        std::pair{m_firmwareButton, "firmware"}}) {
+    if (!button || (button != m_firmwareButton && !power::hasSyncedAction(action)))
+      continue;
+    button->setVisible(true);
+    button->setZIndex(8);
+    button->setText("");
+    button->setVariant(ButtonVariant::Ghost);
+    button->setContentAlign(ButtonContentAlign::Center);
+    button->setGlyphSize(18);
+    button->setPadding(0);
+    button->setRadius(size / 2);
+    button->setControlHeight(size);
+    button->setPosition(right - size, rect.y + (rect.height - size) / 2);
+    button->setSize(size, size);
+    button->layout(*m_renderer);
+    right -= size + 8;
   }
 }
 
@@ -1600,6 +1682,16 @@ void GreeterSurface::syncPanelUserChrome() {
   if (!m_userSelectBox || !m_userSelectArea)
     return;
   const bool active = m_userMenuOpen || m_userSelectArea->focused();
+  if (stackedLogin()) {
+    m_userSelectBox->setStyle(
+        {.fill = active || m_userSelectArea->hovered() ? colorForRole(ColorRole::OnSurface, .12F) : clearColor(),
+         .radius = 12,
+         .shadowExclusionRadius = {}}
+    );
+    if (m_userMenuSearchField)
+      m_userMenuSearchField->setActiveChrome(m_userMenuOpen);
+    return;
+  }
   m_userSelectBox->setStyle(
       {.fill = colorForRole(ColorRole::Surface),
        .border = colorForRole(active ? ColorRole::Primary : ColorRole::OutlineVariant),
@@ -1623,6 +1715,26 @@ void GreeterSurface::layoutPanelUserSelector(float x, float y, float w, float h)
   m_userSelectBox->setPosition(x, y);
   m_userSelectBox->setSize(w, h);
   m_userSelectBox->layout(*m_renderer);
+  if (stackedLogin()) {
+    const bool canChoose = showsUserDropdown();
+    m_userSelectLabel->setVisible(false);
+    m_userSecondaryLabel->setVisible(false);
+    m_userSelectGlyph->setVisible(canChoose && !m_userMenuOpen);
+    m_userSelectGlyph->setGlyphSize(12);
+    m_userSelectGlyph->measure(*m_renderer);
+    m_userSelectGlyph->setPosition(
+        std::min(x + w - 12, m_identityLabel->x() + m_identityLabel->width() + 5),
+        y + (h - m_userSelectGlyph->height()) / 2
+    );
+    m_userSelectBox->setVisible(canChoose);
+    m_userSelectArea->setVisible(canChoose && !m_userMenuOpen);
+    m_userSelectArea->setPosition(x, y);
+    m_userSelectArea->setSize(w, h);
+    m_userMenuSearchField->setVisible(m_userMenuOpen);
+    if (m_userMenuOpen)
+      layoutUserMenuSearchField(x, y, w, h);
+    return;
+  }
   m_userSelectLabel->setVisible(!m_userMenuOpen);
   m_userSecondaryLabel->setVisible(!m_userMenuOpen);
   m_userSelectArea->setVisible(!m_userMenuOpen);
@@ -1653,11 +1765,13 @@ void GreeterSurface::syncPanelSessionChrome() {
   if (!m_sessionSelectBox || !m_sessionSelectArea)
     return;
   const bool active = m_sessionMenuOpen || m_sessionSelectArea->focused();
+  const bool stacked = stackedLogin();
   m_sessionSelectBox->setStyle(
-      {.fill = clearColor(),
+      {.fill = stacked && (active || m_sessionSelectArea->hovered()) ? colorForRole(ColorRole::OnSurface, .12F)
+                                                                     : clearColor(),
        .border = colorForRole(ColorRole::Primary),
-       .radius = 10 * Style::cornerRadiusScale(),
-       .borderWidth = active ? 2.0F : 0.0F,
+       .radius = stacked ? 18.0F : 10 * Style::cornerRadiusScale(),
+       .borderWidth = active && !stacked ? 2.0F : 0.0F,
        .shadowExclusionRadius = {}}
   );
   m_sessionSelectLabel->setColor(colorForRole(ColorRole::OnSurface));
@@ -1671,14 +1785,15 @@ void GreeterSurface::layoutPanelSessionSelector(float x, float y, float w, float
   m_sessionSelectBox->setPosition(x, y);
   m_sessionSelectBox->setSize(w, h);
   m_sessionSelectBox->layout(*m_renderer);
+  const bool stacked = stackedLogin();
   m_panelDivider->setZIndex(6);
-  m_panelDivider->setVisible(true);
+  m_panelDivider->setVisible(!stacked);
   m_panelDivider->setPosition(x, y - 8);
   m_panelDivider->setSize(w, 1);
   m_panelDivider->setStyle(
       {.fill = colorForRole(ColorRole::OutlineVariant, .6F), .radius = {}, .shadowExclusionRadius = {}}
   );
-  m_sessionCaptionLabel->setVisible(true);
+  m_sessionCaptionLabel->setVisible(!stacked);
   m_sessionCaptionLabel->setText("Session");
   m_sessionCaptionLabel->setFontSize(13);
   m_sessionCaptionLabel->setColor(colorForRole(ColorRole::OnSurfaceVariant));
@@ -1691,8 +1806,9 @@ void GreeterSurface::layoutPanelSessionSelector(float x, float y, float w, float
   m_sessionSelectGlyph->measure(*m_renderer);
   m_sessionSelectGlyph->setPosition(x + w - padding - 16, y + (h - m_sessionSelectGlyph->height()) / 2);
   m_sessionSelectLabel->setVisible(true);
-  m_sessionSelectLabel->setFontSize(13);
-  m_sessionSelectLabel->setMaxWidth(std::max(1.0F, w * .65F - 28 - 2 * padding));
+  m_sessionSelectLabel->setFontSize(stacked ? 14 : 13);
+  m_sessionSelectLabel->setBaselineMode(stacked ? LabelBaselineMode::InkCentered : LabelBaselineMode::Text);
+  m_sessionSelectLabel->setMaxWidth(std::max(1.0F, (stacked ? w : w * .65F) - 28 - 2 * padding));
   m_sessionSelectLabel->measure(*m_renderer);
   m_sessionSelectLabel->setPosition(
       x + w - padding - 28 - m_sessionSelectLabel->width(), y + (h - m_sessionSelectLabel->height()) / 2
@@ -2571,6 +2687,11 @@ void GreeterSurface::buildMenu(
   panel->setPosition(bounds.x, bounds.y);
   panel->setSize(bounds.width, bounds.height);
   panel->setCardStyle(1, 1, Style::popupBordersEnabled());
+  if (stackedLogin() && !appearance) {
+    auto style = panel->style();
+    style.fill.a = 1;
+    panel->setStyle(style);
+  }
   panel->setStyleRadius(Style::radiusLg, 1);
   if (Style::popupShadowsEnabled())
     popup_chrome::addShadow(
@@ -2652,7 +2773,7 @@ void GreeterSurface::rebuildSessionMenu() {
   }
   buildMenu(
       names, m_model.state().selectedSession, popupAnchor(m_sessionSelectBox, greeter::WidgetAction::Sessions),
-      /*appearance=*/false, /*upward=*/false,
+      /*appearance=*/false, /*upward=*/stackedLogin(),
       /*rightAlign=*/false, /*zBase=*/50, m_sessionMenuPanel, m_sessionMenuControl, m_sessionMenuScroll,
       [this](std::size_t i) { selectSession(i); }
   );

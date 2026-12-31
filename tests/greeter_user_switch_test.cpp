@@ -367,7 +367,7 @@ allow_empty_password = true
     require(windows.size() == 2, "test requires two rendered outputs");
     server.acceptPeer();
     focusOutput(0);
-    if (stage == "idle-switch") {
+    if (stage == "idle-switch" || stage == "stacked-switch") {
       type(greeter, "must-not-leak");
       selectUser(greeter, 1, "dummy-user-01");
       focusOutput(0);

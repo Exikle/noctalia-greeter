@@ -259,8 +259,30 @@ namespace {
           result.loginPresentation = greeter::LoginPresentation::Minimal;
         else if (value && *value == "auto")
           result.loginPresentation = greeter::LoginPresentation::Auto;
+        else if (value && *value == "stacked")
+          result.loginPresentation = greeter::LoginPresentation::Stacked;
         else
-          layoutDiagnostic(path, node, "layout.login_mode must be auto, full, or minimal");
+          layoutDiagnostic(path, node, "layout.login_mode must be auto, full, minimal, or stacked");
+        continue;
+      }
+      if (key.str() == "clock_order") {
+        const auto value = node.value<std::string>();
+        if (value == "time-first")
+          result.clockArrangement = greeter::ClockArrangement::TimeFirst;
+        else if (value == "date-first")
+          result.clockArrangement = greeter::ClockArrangement::DateFirst;
+        else
+          layoutDiagnostic(path, node, "layout.clock_order must be time-first or date-first");
+        continue;
+      }
+      if (key.str() == "power_mode") {
+        const auto value = node.value<std::string>();
+        if (value == "menu")
+          result.powerPresentation = greeter::PowerPresentation::Menu;
+        else if (value == "buttons")
+          result.powerPresentation = greeter::PowerPresentation::Buttons;
+        else
+          layoutDiagnostic(path, node, "layout.power_mode must be menu or buttons");
         continue;
       }
       const auto id = std::ranges::find(greeter::kGreeterComponentIds, key.str());
@@ -693,10 +715,18 @@ namespace {
   [[nodiscard]] toml::table buildLayoutTable(const greeter::GreeterLayoutConfig& config) {
     toml::table layout;
     if (config.loginPresentation) {
-      constexpr std::array modes{"auto", "full", "minimal"};
+      constexpr std::array modes{"auto", "full", "minimal", "stacked"};
       const auto index = static_cast<std::size_t>(*config.loginPresentation);
       layout.insert("login_mode", index < modes.size() ? modes[index] : "");
     }
+    if (config.clockArrangement)
+      layout.insert(
+          "clock_order", *config.clockArrangement == greeter::ClockArrangement::DateFirst ? "date-first" : "time-first"
+      );
+    if (config.powerPresentation)
+      layout.insert(
+          "power_mode", *config.powerPresentation == greeter::PowerPresentation::Buttons ? "buttons" : "menu"
+      );
     for (unsigned i = 0; i < greeter::kGreeterComponentIds.size(); i++) {
       const auto& p = config.components[i];
       toml::table component;

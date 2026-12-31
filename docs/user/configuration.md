@@ -307,7 +307,13 @@ x = 16
 visible = false
 ```
 
-`login_mode` accepts `auto` (default; an explicit `auto` overrides a synced mode), `full` (always show pickers), or `minimal` (use the compact card when valid defaults are available, otherwise show the full card). Component IDs are `login`, `clock`, `branding`, `power`, `appearance`, and `keyboard`. Settings are partial overrides of built-in defaults, resolved by ID; there are no component lists or removal operations. Hide an optional component with `visible = false`.
+| `[layout]` key | Values and behaviour |
+| --- | --- |
+| `login_mode` | `auto` (default), `full` (always show pickers), `minimal` (compact card with valid defaults; otherwise full), or `stacked` (cardless, bottom-centred avatar, account name and credentials, with the session picker at bottom left). In `stacked`, select the account name to switch users when multiple accounts are available. |
+| `clock_order` | `time-first` (default) or `date-first` (centres the built-in clock lines and gives them more space). Does not rearrange independently placed clock widgets. Use `[clock]` to set formats and sizes. |
+| `power_mode` | `menu` (default) or `buttons` (restart to firmware if supported, restart, and shut down as separate icon buttons). The buttons use `[layout.power]` placement and visibility. |
+
+Component IDs are `login`, `clock`, `branding`, `power`, `appearance`, and `keyboard`. Settings are partial overrides of built-in defaults, resolved by ID; there are no component lists or removal operations. Hide an optional component with `visible = false`.
 
 | Field | Values and behavior |
 | --- | --- |

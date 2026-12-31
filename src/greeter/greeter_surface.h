@@ -121,6 +121,9 @@ private:
   void clearWidgetMenuTrigger();
   [[nodiscard]] greeter::LayoutRect popupAnchor(const Node* native, greeter::WidgetAction action) const;
   void layoutPowerMenu(float width, float height);
+  void layoutPowerButtons(const greeter::LayoutRect& rect);
+  bool stackedLogin() const noexcept;
+  bool directPowerButtons() const noexcept;
   bool minimalLogin() const;
   void setFocusIndex(std::ptrdiff_t index);
   void syncFocusIndexFromFocused();
