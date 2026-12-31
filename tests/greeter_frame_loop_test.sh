@@ -6,7 +6,14 @@ client=$2
 unset WAYLAND_DISPLAY WAYLAND_SOCKET GREETD_SOCK
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/noctalia-frame-loop.XXXXXX")
 trap 'rm -rf "$test_dir"' EXIT INT TERM
-mkdir "$test_dir/runtime" "$test_dir/state"
+mkdir "$test_dir/runtime" "$test_dir/state" "$test_dir/bin"
+printf '\000\000\000\000\001\000\000\000\000\000\000\000' >"$test_dir/efivar"
+cat >"$test_dir/bin/systemctl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$NOCTALIA_GREETER_TEST_POWER_LOG"
+EOF
+chmod +x "$test_dir/bin/systemctl"
+cp "$test_dir/bin/systemctl" "$test_dir/bin/loginctl"
 chmod 700 "$test_dir/runtime"
 
 cat >"$test_dir/state/greeter.toml" <<'EOF'
@@ -21,8 +28,8 @@ EOF
 cat >"$test_dir/state/sync.toml" <<'EOF'
 [session.power]
 suspend = 'true'
-reboot = 'printf "reboot\n" >> "$NOCTALIA_GREETER_TEST_POWER_LOG"'
-shutdown = 'true'
+reboot = 'systemctl reboot'
+shutdown = 'systemctl poweroff'
 EOF
 
 # The compositor does not propagate its child's exit code, so also require the
@@ -30,7 +37,11 @@ EOF
 if ! env \
   XDG_RUNTIME_DIR="$test_dir/runtime" \
   NOCTALIA_GREETER_STATE_DIR="$test_dir/state" \
+  GREETD_SOCK="$test_dir/no-greetd.sock" \
+  DBUS_SYSTEM_BUS_ADDRESS="unix:path=$test_dir/no-bus" \
   NOCTALIA_GREETER_TEST_POWER_LOG="$test_dir/power.log" \
+  NOCTALIA_GREETER_TEST_EFIVAR="$test_dir/efivar" \
+  PATH="$test_dir/bin:$PATH" \
   WLR_BACKENDS=headless \
   WLR_HEADLESS_OUTPUTS=1 \
   WLR_RENDERER=pixman \

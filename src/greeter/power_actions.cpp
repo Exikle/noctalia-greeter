@@ -8,6 +8,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <initializer_list>
 #include <poll.h>
@@ -266,9 +267,21 @@ namespace power {
     );
   }
 
+  bool firmwareSetupSupported(const char* efivarPath) {
+    const int fd = ::open(efivarPath, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+      return false;
+    unsigned char value[12]{};
+    const auto size = ::read(fd, value, sizeof(value));
+    ::close(fd);
+    // Four attribute bytes precede the little-endian OsIndicationsSupported mask.
+    return size == sizeof(value) && (value[4] & 1U) != 0;
+  }
+
   bool canRebootToFirmwareSetup() {
-    std::error_code ec;
-    return std::filesystem::exists("/sys/firmware/efi", ec)
+    return firmwareSetupSupported(
+               "/sys/firmware/efi/efivars/OsIndicationsSupported-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+           )
         && (commandExists("systemctl") || commandExists("loginctl"));
   }
 

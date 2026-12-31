@@ -2,6 +2,7 @@
 #include "greeter/greeter_layout.h"
 #include "greeter/greeter_model.h"
 #include "greeter/greeter_preferences.h"
+#include "greeter/power_actions.h"
 #include "greeter/ui/greeter_components.h"
 #include "render/scene/input_area.h"
 #include "render/scene/input_dispatcher.h"
@@ -79,6 +80,23 @@ namespace {
           "explicitly overlapping components moved or disappeared"
       );
     }
+  }
+  void checkFirmwareSupport(const std::filesystem::path& directory) {
+    const auto path = directory / "efivar";
+    require(!power::firmwareSetupSupported(path.c_str()), "missing EFI variable exposed firmware setup");
+    unsigned char contents[12]{};
+    contents[0] = 1;
+    contents[5] = 1;
+    const auto write = [&](std::streamsize size) {
+      std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(contents), size);
+    };
+    write(sizeof(contents));
+    require(!power::firmwareSetupSupported(path.c_str()), "wrong EFI bit exposed firmware setup");
+    contents[4] = 1;
+    write(5);
+    require(!power::firmwareSetupSupported(path.c_str()), "short EFI variable exposed firmware setup");
+    write(sizeof(contents));
+    require(power::firmwareSetupSupported(path.c_str()), "EFI firmware setup support was missed");
   }
   void checkStackedLayout() {
     using namespace greeter;
@@ -288,6 +306,7 @@ int main() {
     const char* created = ::mkdtemp(pattern);
     require(created, "mkdtemp failed");
     directory = created;
+    checkFirmwareSupport(directory);
     const auto path = directory / "greeter.toml";
     std::ofstream(path) << R"([layout]
 login_mode = "full"

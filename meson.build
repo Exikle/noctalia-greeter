@@ -679,7 +679,12 @@ greeter_frame_loop_test = executable(
   dependencies: _greeter_dependencies,
   include_directories: _greeter_inc,
   cpp_args: ['-Wall', '-Wextra', '-Wpedantic', '-Wconversion', '-Wshadow'],
-  link_args: ['-Wl,--wrap=wl_proxy_add_listener', '-Wl,--wrap=eglSwapBuffers'],
+  link_args: [
+    '-Wl,--wrap=wl_proxy_add_listener',
+    '-Wl,--wrap=eglSwapBuffers',
+    '-Wl,--wrap=open',
+    '-Wl,--wrap=open64',
+  ],
   build_by_default: false,
 )
 

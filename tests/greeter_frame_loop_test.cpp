@@ -3,6 +3,7 @@
 #include "greeter/greeter_window.h"
 #include "greeter/library_runtime.h"
 #include "greeter/resources.h"
+#include "greeter/ui/greeter_components.h"
 #include "render/gl_shared_context.h"
 #include "render/render_context.h"
 #include "render/scene/glyph_node.h"
@@ -21,10 +22,12 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fcntl.h>
 #include <fstream>
 #include <functional>
 #include <linux/input-event-codes.h>
@@ -645,6 +648,90 @@ namespace {
     battery.setBatteryStatus(std::nullopt);
     battery.prepareFrame(1280, 800, true);
     require(!popupVisible(), "disappearing battery left the popup open");
+
+    Node promptScene;
+    Box background;
+    Input input;
+    Button submit;
+    Label feedback, name;
+    GreeterLoginPanel panel(promptScene, {&background, &input, &submit, &feedback, &name});
+    LoginPanelView view;
+    view.stacked = true;
+    auto& renderer = window.renderTarget().renderer();
+    for (const auto* prompt : {"Password: ", "Verification code: "}) {
+      view.prompt = prompt;
+      const auto height = panel.measure(renderer, 280, 520, view);
+      panel.layout(renderer, {0, 0, 280, height, true}, view);
+      bool visible = false;
+      for (const auto& node : promptScene.children())
+        if (const auto* label = dynamic_cast<const Label*>(node.get()); label && label->text() == prompt)
+          visible = label->visible();
+      require(
+          visible == (view.prompt != "Password: "),
+          "stacked prompt visibility did not distinguish PAM password from other prompts"
+      );
+    }
+    std::ofstream(greeter::greeterConfPath(), std::ios::app) << "power_mode='buttons'\n";
+    GreeterSurface direct(model, auth, 4);
+    direct.initialize(&context);
+    direct.setWindow(&window);
+    direct.setKeyboardOwner(true);
+    direct.prepareFrame(1280, 800, true);
+    const auto* logPath = std::getenv("NOCTALIA_GREETER_TEST_POWER_LOG");
+    const auto* efivar = std::getenv("NOCTALIA_GREETER_TEST_EFIVAR");
+    require(logPath && efivar, "direct-power stubs missing");
+    const auto readActions = [&] {
+      std::ifstream log(logPath);
+      std::vector<std::string> actions;
+      for (std::string action; std::getline(log, action);)
+        actions.push_back(action);
+      return actions;
+    };
+    const auto findButton = [](GreeterSurface& powerView, const char* glyph) -> Button* {
+      for (const auto& node : powerView.sceneRoot()->children()) {
+        auto* button = dynamic_cast<Button*>(node.get());
+        if (!button || !button->visible())
+          continue;
+        if (const auto* icon = button->glyph())
+          for (const auto& content : icon->children())
+            if (const auto* drawable = dynamic_cast<const GlyphNode*>(content.get());
+                drawable && drawable->codepoint() == GlyphRegistry::lookup(glyph))
+              return button;
+      }
+      return nullptr;
+    };
+    require(findButton(direct, "cpu"), "firmware button missing with bit 0 set");
+    {
+      std::fstream fixture(efivar, std::ios::binary | std::ios::in | std::ios::out);
+      fixture.seekp(4);
+      fixture.put(2);
+      fixture.close();
+      require(fixture.good(), "could not clear bit 0 in the EFI fixture");
+      GreeterSurface unsupported(model, auth, 5);
+      unsupported.initialize(&context);
+      unsupported.setWindow(&window);
+      unsupported.prepareFrame(1280, 800, true);
+      require(!findButton(unsupported, "cpu"), "firmware button rendered with bit 0 clear");
+      fixture.open(efivar, std::ios::binary | std::ios::in | std::ios::out);
+      fixture.seekp(4);
+      fixture.put(1);
+      fixture.close();
+      require(fixture.good(), "could not restore bit 0 in the EFI fixture");
+    }
+    for (const auto& [glyph, action] : std::array{
+             std::pair{"power", "poweroff"}, std::pair{"reload", "reboot"}, std::pair{"cpu", "reboot --firmware-setup"}
+         }) {
+      Button* selected = findButton(direct, glyph);
+      require(selected, "direct power button was not rendered");
+      std::ofstream(logPath, std::ios::trunc).close();
+      const float x = selected->x() + selected->width() / 2, y = selected->y() + selected->height() / 2;
+      direct.onPointerMotion(x, y);
+      direct.onPointerEvent(x, y, BTN_LEFT, true);
+      direct.onPointerEvent(x, y, BTN_LEFT, false);
+      require(
+          readActions() == std::vector<std::string>{action}, "direct power button ran the wrong action or ran twice"
+      );
+    }
     std::puts("frame loop: startup, animation, redraw/layout, idle, and restart passed");
   }
 
@@ -671,6 +758,40 @@ extern "C" EGLBoolean __wrap_eglSwapBuffers(EGLDisplay display, EGLSurface surfa
   ++swaps;
   return __real_eglSwapBuffers(display, surface);
 }
+
+namespace {
+  int openFixture(int (*realOpen)(const char*, int, ...), const char* path, int flags, va_list args) {
+    if (std::string_view(path).starts_with("/sys/firmware/efi/efivars/OsIndicationsSupported-")) {
+      if (const auto* fixture = std::getenv("NOCTALIA_GREETER_TEST_EFIVAR"))
+        return realOpen(fixture, flags);
+      errno = ENOENT;
+      return -1;
+    }
+    if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE)
+      return realOpen(path, flags, va_arg(args, int));
+    return realOpen(path, flags);
+  }
+} // namespace
+
+extern "C" int __real_open(const char*, int, ...);
+extern "C" int __wrap_open(const char* path, int flags, ...) {
+  va_list args;
+  va_start(args, flags);
+  const int fd = openFixture(__real_open, path, flags, args);
+  va_end(args);
+  return fd;
+}
+
+#ifdef __GLIBC__
+extern "C" int __real_open64(const char*, int, ...);
+extern "C" int __wrap_open64(const char* path, int flags, ...) {
+  va_list args;
+  va_start(args, flags);
+  const int fd = openFixture(__real_open64, path, flags, args);
+  va_end(args);
+  return fd;
+}
+#endif
 
 int main() {
   try {
