@@ -4,6 +4,7 @@
 #include "core/log.h"
 #include "greeter/appearance_config.h"
 #include "greeter/appearance_sync.h"
+#include "greeter/glib_dispatch.h"
 #include "greeter/greeter_config_store.h"
 #include "greeter/greeter_preferences.h"
 #include "greeter/greeter_surface.h"
@@ -172,9 +173,10 @@ int Greeter::run(WaylandClient& client, const std::atomic<bool>& shutdownRequest
 
   LogindResumeMonitor resumeMonitor;
   if (std::getenv("GREETD_SOCK") != nullptr) {
-    (void)resumeMonitor.start([this]() { m_exitRequested = true; });
+    resumeMonitor.start([this]() { m_exitRequested = true; });
   }
 
+  greeter::GlibDispatch glib(g_main_context_default());
   while (!m_exitRequested && !shutdownRequested.load(std::memory_order_relaxed)) {
     drainGreeterUiWork();
     client.repeatTick();
@@ -196,28 +198,18 @@ int Greeter::run(WaylandClient& client, const std::atomic<bool>& shutdownRequest
       }
     }
 
-    GPollFD glibPoll{.fd = -1, .events = 0, .revents = 0};
-    int glibPriority = 0;
     const int uiTimeout = greeterUiPollTimeoutMs();
     int pollTimeout = eventTimeoutMs < 0 ? uiTimeout
         : uiTimeout < 0                  ? eventTimeoutMs
                                          : std::min(eventTimeoutMs, uiTimeout);
     if (const int metricsTimeout = widgetMetricsPollTimeoutMs(); metricsTimeout >= 0)
       pollTimeout = pollTimeout < 0 ? metricsTimeout : std::min(pollTimeout, metricsTimeout);
-    if (resumeMonitor.active()) {
-      resumeMonitor.prepareDispatch(glibPriority, glibPoll, pollTimeout);
-    }
 
     std::vector<pollfd> pfds{
         {.fd = wl_display_get_fd(display), .events = POLLIN, .revents = 0},
         {.fd = DeferredCall::wakeFd(), .events = POLLIN, .revents = 0},
     };
-    int glibIndex = -1;
-    if (glibPoll.fd >= 0) {
-      glibIndex = static_cast<int>(pfds.size());
-      pfds.push_back({.fd = glibPoll.fd, .events = static_cast<short>(glibPoll.events), .revents = 0});
-      glibPoll.revents = 0;
-    }
+    glib.prepare(pfds, pollTimeout);
     int greetdIndex = -1;
     const int greetdFd = m_greetdClient.fd();
     if (greetdFd >= 0) {
@@ -228,10 +220,6 @@ int Greeter::run(WaylandClient& client, const std::atomic<bool>& shutdownRequest
 
     const int pollResult = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), pollTimeout);
     if (pollResult > 0) {
-      if (glibIndex >= 0 && pfds[glibIndex].revents != 0) {
-        glibPoll.revents = pfds[glibIndex].revents;
-        resumeMonitor.checkDispatch(glibPriority, glibPoll);
-      }
       if ((pfds[0].revents & POLLIN) != 0) {
         wl_display_read_events(display);
       } else {
@@ -244,6 +232,7 @@ int Greeter::run(WaylandClient& client, const std::atomic<bool>& shutdownRequest
       wl_display_cancel_read(display);
     }
 
+    glib.dispatch(pfds, pollResult > 0);
     if (m_widgetTextureCache)
       m_widgetTextureCache->dispatch(pfds, textureIndex);
 

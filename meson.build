@@ -665,6 +665,15 @@ greeter_frame_loop_test = executable(
   build_by_default: false,
 )
 
+glib_dispatch_test = executable(
+  'glib-dispatch-test',
+  sources: files('tests/glib_dispatch_test.cpp'),
+  dependencies: gio_dep,
+  include_directories: include_directories('src'),
+  build_by_default: false,
+)
+test('glib-dispatch', glib_dispatch_test)
+
 greeter_layout_test = executable(
   'greeter-layout-test',
   sources: files('tests/greeter_layout_test.cpp'),
