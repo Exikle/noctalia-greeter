@@ -161,6 +161,7 @@ _greeter_sources = files(
   'src/greeter/greeter_window.cpp',
   'src/greeter/logind_resume.cpp',
   'src/greeter/battery_status.cpp',
+  'src/greeter/wifi_service.cpp',
   'src/greeter/power_actions.cpp',
   'src/greeter/greeter.cpp',
   'src/tools/passwordless_sync_policy.cpp',
@@ -705,6 +706,16 @@ battery_status_test = executable(
   build_by_default: false,
 )
 test('battery-status', battery_status_test)
+
+wifi_service_test = executable(
+  'wifi-service-test',
+  sources: files('tests/wifi_service_test.cpp', 'src/greeter/wifi_service.cpp'),
+  link_args: ['-Wl,--wrap=g_timeout_add'],
+  dependencies: gio_dep,
+  include_directories: include_directories('src'),
+  build_by_default: false,
+)
+test('wifi-service', wifi_service_test)
 
 greeter_layout_test = executable(
   'greeter-layout-test',
