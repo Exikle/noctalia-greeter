@@ -275,6 +275,13 @@ namespace {
           layoutDiagnostic(path, node, "layout.clock_order must be time-first or date-first");
         continue;
       }
+      if (key.str() == "show_battery") {
+        if (const auto value = node.value<bool>())
+          result.showBattery = *value;
+        else
+          layoutDiagnostic(path, node, "layout.show_battery must be a boolean");
+        continue;
+      }
       if (key.str() == "power_mode") {
         const auto value = node.value<std::string>();
         if (value == "menu")
@@ -723,6 +730,8 @@ namespace {
       layout.insert(
           "clock_order", *config.clockArrangement == greeter::ClockArrangement::DateFirst ? "date-first" : "time-first"
       );
+    if (config.showBattery)
+      layout.insert("show_battery", *config.showBattery);
     if (config.powerPresentation)
       layout.insert(
           "power_mode", *config.powerPresentation == greeter::PowerPresentation::Buttons ? "buttons" : "menu"

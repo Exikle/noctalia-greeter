@@ -103,6 +103,8 @@ login_mode = "auto"
 # clock_order = "time-first"
 # buttons shows firmware (if supported), restart and shutdown directly.
 # power_mode = "menu"
+# Show the system battery in the top-right status area when UPower reports one.
+# show_battery = false
 
 # Omit these to retain responsive default placement and automatic compact width.
 # [layout.login]

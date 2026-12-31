@@ -416,7 +416,9 @@ visible = true
         "scoped layout lost on write"
     );
     using namespace greeter;
-    std::ofstream(path) << "[layout]\nlogin_mode='stacked'\nclock_order='date-first'\npower_mode='buttons'\n";
+    std::ofstream(
+        path
+    ) << "[layout]\nlogin_mode='stacked'\nclock_order='date-first'\npower_mode='buttons'\nshow_battery=true\n";
     auto modesFile = config::loadConfig(path);
     require(modesFile.layoutValid && modesFile.layout.has_value(), "presentation keys did not parse");
     require(config::writeConfig(path, modesFile), "presentation write failed");
@@ -425,7 +427,8 @@ visible = true
         modes
             && modes->loginPresentation == LoginPresentation::Stacked
             && modes->clockArrangement == ClockArrangement::DateFirst
-            && modes->powerPresentation == PowerPresentation::Buttons,
+            && modes->powerPresentation == PowerPresentation::Buttons
+            && modes->showBattery == true,
         "layout presentation keys lost on write"
     );
     auto syncPath = directory / "sync.toml";
@@ -442,13 +445,14 @@ visible = true
         config::loadSync(syncPath).layout->powerPresentation == PowerPresentation::Buttons,
         "preference save removed synced power presentation"
     );
-    std::ofstream(path) << "[layout]\nlogin_mode='invalid'\nclock_order=true\npower_mode=1\n";
+    std::ofstream(path) << "[layout]\nlogin_mode='invalid'\nclock_order=true\npower_mode=1\nshow_battery='true'\n";
     const auto invalid = config::loadConfig(path);
     require(
         !invalid.layoutValid
             && !invalid.layout->loginPresentation
             && !invalid.layout->clockArrangement
-            && !invalid.layout->powerPresentation,
+            && !invalid.layout->powerPresentation
+            && !invalid.layout->showBattery,
         "invalid layout presentation keys were accepted"
     );
     std::filesystem::remove_all(directory);

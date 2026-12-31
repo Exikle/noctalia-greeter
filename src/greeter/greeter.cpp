@@ -81,6 +81,15 @@ bool Greeter::initialize(WaylandClient& client) {
   m_authController.setOnExitRequested([this]() { m_exitRequested = true; });
 
   const greeter::GreeterPreferences prefs = greeter::loadGreeterPreferences();
+  if (prefs.layout.showBattery.value_or(false) || std::ranges::any_of(prefs.layout.outputs, [](const auto& entry) {
+        return entry.second.showBattery.value_or(false);
+      })) {
+    m_batteryMonitor.emplace([this](auto status) {
+      m_batteryStatus = status;
+      for (auto& view : m_views)
+        view.surface->setBatteryStatus(status);
+    });
+  }
 
   m_greetdClient.setRequestTimeout(std::chrono::seconds(prefs.authRequestTimeoutSec));
 
@@ -355,6 +364,7 @@ void Greeter::syncOutputWindows() {
     view.surface->setBoundOutputName(targets[index].name);
     view.surface->setOutputIdentifier(targets[index].identifier);
     view.surface->initialize(m_renderContext.get());
+    view.surface->setBatteryStatus(m_batteryStatus);
 
     view.window = std::make_unique<GreeterWindow>(*m_client, m_glSharedContext, *m_renderContext, *view.surface);
     view.surface->setWindow(view.window.get());

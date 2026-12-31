@@ -1,6 +1,7 @@
 #pragma once
 
 #include "greetd/greetd_client.h"
+#include "greeter/battery_status.h"
 #include "greeter/greeter_auth_controller.h"
 #include "greeter/greeter_model.h"
 #include "greeter/widgets/cpu_ram_provider.h"
@@ -67,6 +68,8 @@ private:
   GreetdClient m_greetdClient;
   GreeterAuthController m_authController;
   std::vector<View> m_views;
+  std::optional<greeter::BatteryStatus> m_batteryStatus;
+  std::optional<greeter::BatteryMonitor> m_batteryMonitor;
   greeter::CpuRamProvider m_widgetMetrics;
   greeter::CpuRamDemand m_widgetMetricDemand;
   std::optional<std::chrono::steady_clock::time_point> m_nextWidgetMetrics;

@@ -54,6 +54,8 @@ namespace {
       base.clockArrangement = preferred.clockArrangement;
     if (preferred.powerPresentation)
       base.powerPresentation = preferred.powerPresentation;
+    if (preferred.showBattery)
+      base.showBattery = preferred.showBattery;
     for (std::size_t i = 0; i < base.components.size(); ++i) {
       auto& target = base.components[i];
       const auto& source = preferred.components[i];

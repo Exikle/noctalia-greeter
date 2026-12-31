@@ -159,6 +159,7 @@ _greeter_sources = files(
   'src/greeter/greeter_widget_actions.cpp',
   'src/greeter/greeter_window.cpp',
   'src/greeter/logind_resume.cpp',
+  'src/greeter/battery_status.cpp',
   'src/greeter/power_actions.cpp',
   'src/greeter/greeter.cpp',
   'src/tools/passwordless_sync_policy.cpp',
@@ -673,6 +674,15 @@ glib_dispatch_test = executable(
   build_by_default: false,
 )
 test('glib-dispatch', glib_dispatch_test)
+
+battery_status_test = executable(
+  'battery-status-test',
+  sources: files('tests/battery_status_test.cpp', 'src/greeter/battery_status.cpp'),
+  dependencies: gio_dep,
+  include_directories: include_directories('src'),
+  build_by_default: false,
+)
+test('battery-status', battery_status_test)
 
 greeter_layout_test = executable(
   'greeter-layout-test',

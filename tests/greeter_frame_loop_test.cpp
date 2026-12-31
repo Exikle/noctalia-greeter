@@ -605,6 +605,46 @@ namespace {
       require(!compactModel.state().passwordVisible, "compact account escape did not leave the password step");
       greeter::setCliDefaultSession(std::nullopt);
     }
+    std::ofstream(greeter::greeterConfPath(), std::ios::app) << "\n[layout]\nshow_battery=true\n";
+    GreeterSurface battery(model, auth, 3);
+    battery.initialize(&context);
+    battery.setWindow(&window);
+    battery.setBatteryStatus(greeter::BatteryStatus{68, greeter::BatteryState::Discharging});
+    battery.prepareFrame(1280, 800, true);
+    battery.onPointerMotion(1234, 18);
+    battery.onPointerEvent(1234, 18, BTN_LEFT, true);
+    battery.onPointerEvent(1234, 18, BTN_LEFT, false);
+    battery.prepareFrame(1280, 800, true);
+    const auto popupVisible = [&] {
+      for (const auto& node : battery.sceneRoot()->children()) {
+        if (!node->visible())
+          continue;
+        for (const auto& content : node->children()) {
+          if (const auto* label = dynamic_cast<const Label*>(content.get());
+              label && label->text() == "68% · On battery")
+            return true;
+        }
+      }
+      return false;
+    };
+    require(popupVisible(), "click did not open battery details");
+    Input* credential = nullptr;
+    for (const auto& node : battery.sceneRoot()->children())
+      if (auto* input = dynamic_cast<Input*>(node.get()); input && input->visible())
+        credential = input;
+    require(credential, "battery fixture has no credential field");
+    battery.setKeyboardOwner(true);
+    battery.onKeyEvent(XKB_KEY_Escape, 0, 0, true, false);
+    require(!popupVisible() && credential->inputArea()->focused(), "battery Escape did not restore credential focus");
+    battery.onKeyEvent(XKB_KEY_z, 'z', 0, true, false);
+    require(credential->value() == "z", "typing after battery Escape missed the credential field");
+    battery.onPointerEvent(1234, 18, BTN_LEFT, true);
+    battery.onPointerEvent(1234, 18, BTN_LEFT, false);
+    battery.prepareFrame(1280, 800, true);
+    require(popupVisible(), "battery popup did not reopen");
+    battery.setBatteryStatus(std::nullopt);
+    battery.prepareFrame(1280, 800, true);
+    require(!popupVisible(), "disappearing battery left the popup open");
     std::puts("frame loop: startup, animation, redraw/layout, idle, and restart passed");
   }
 

@@ -2,6 +2,7 @@
 
 #include "config/config_types.h"
 #include "greeter/appearance_config.h"
+#include "greeter/battery_status.h"
 #include "greeter/greeter_auth_controller.h"
 #include "greeter/greeter_layout.h"
 #include "greeter/greeter_model.h"
@@ -72,6 +73,7 @@ public:
 
   void onThemeChanged();
   void setKeyboardLayoutName(std::string name);
+  void setBatteryStatus(std::optional<greeter::BatteryStatus> status);
   void setOutputIdentifier(std::string id);
   [[nodiscard]] bool handleNavigationKey(std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers);
   void requestLayout();
@@ -122,6 +124,9 @@ private:
   [[nodiscard]] greeter::LayoutRect popupAnchor(const Node* native, greeter::WidgetAction action) const;
   void layoutPowerMenu(float width, float height);
   void layoutPowerButtons(const greeter::LayoutRect& rect);
+  void layoutStatusArea(float width, float height, float top);
+  void toggleBatteryPopup();
+  void closeBatteryPopup(bool focusTrigger);
   bool stackedLogin() const noexcept;
   bool directPowerButtons() const noexcept;
   bool minimalLogin() const;
@@ -210,6 +215,12 @@ private:
   Label* m_sessionCaptionLabel = nullptr;
   std::size_t m_userMenuVisibleRows = 8;
   Label* m_userSecondaryLabel = nullptr;
+  Node* m_statusArea = nullptr;
+  Button* m_batteryButton = nullptr;
+  Box* m_batteryPopup = nullptr;
+  Label* m_batteryLabel = nullptr;
+  std::optional<greeter::BatteryStatus> m_batteryStatus;
+  bool m_batteryPopupOpen = false;
   Button* m_powerMenuButton = nullptr;
   Button* m_suspendButton = nullptr;
   Box* m_powerPanel = nullptr;

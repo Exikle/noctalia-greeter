@@ -644,6 +644,11 @@ void GreeterSurface::onPointerLeave() {
 
 void GreeterSurface::onPointerEvent(float x, float y, std::uint32_t button, bool pressed) {
   reconcileWidgetInput();
+  if (m_batteryPopupOpen && pressed && button == BTN_LEFT && !m_batteryButton->containsScenePoint(x, y)) {
+    if (m_batteryPopup->containsScenePoint(x, y))
+      return;
+    closeBatteryPopup(false);
+  }
   if (m_powerMenuOpen) {
     const bool hit = m_powerPanel && m_powerPanel->containsScenePoint(x, y);
     const bool onTrigger = m_widgetMenuTrigger && m_widgetMenuTrigger->containsScenePoint(x, y);
@@ -1064,6 +1069,7 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   rebuildUserMenu();
   rebuildSessionMenu();
   rebuildSchemeMenu();
+  layoutStatusArea(sw, sh, reservedTop);
   rebuildFocusRing();
   applyMenuHighlight();
   if (!m_isKeyboardOwner)
@@ -1183,6 +1189,74 @@ void GreeterSurface::layoutPowerMenu(float sw, float sh) {
     button->setSize(w - 24, rowH);
     button->layout(*m_renderer);
   }
+}
+
+void GreeterSurface::setBatteryStatus(std::optional<greeter::BatteryStatus> status) {
+  if (!m_batteryButton || m_batteryStatus == status)
+    return;
+  m_batteryStatus = status;
+  if (!status) {
+    closeBatteryPopup(false);
+    if (m_inputDispatcher.focusedArea() == m_batteryButton->inputArea())
+      m_inputDispatcher.setFocus(menuReturnFocusTarget());
+  }
+  requestLayout();
+}
+
+void GreeterSurface::toggleBatteryPopup() {
+  if (m_batteryPopupOpen) {
+    closeBatteryPopup(true);
+  } else if (m_batteryStatus) {
+    closeMenus();
+    m_batteryPopupOpen = true;
+    requestLayout();
+  }
+}
+
+void GreeterSurface::closeBatteryPopup(bool focusTrigger) {
+  if (!m_batteryPopupOpen)
+    return;
+  m_batteryPopupOpen = false;
+  m_batteryPopup->setVisible(false);
+  if (focusTrigger)
+    m_inputDispatcher.setFocus(m_batteryButton->inputArea());
+  requestRedraw();
+}
+
+void GreeterSurface::layoutStatusArea(float sw, float sh, float top) {
+  if (!m_statusArea)
+    return;
+  m_statusArea->setVisible(m_layoutConfig.showBattery.value_or(false) && m_batteryStatus.has_value());
+  m_batteryButton->setVisible(m_statusArea->visible());
+  if (!m_statusArea->visible()) {
+    closeBatteryPopup(false);
+    return;
+  }
+  m_statusArea->setPosition(sw - 70, top);
+  m_statusArea->setSize(48, 36);
+  m_batteryButton->setGlyph(greeter::batteryGlyph(*m_batteryStatus));
+  m_batteryButton->setSize(48, 36);
+  m_batteryButton->layout(*m_renderer);
+  if (!m_batteryPopupOpen)
+    return;
+  m_batteryPopup->setVisible(true);
+  m_batteryPopup->setCardStyle(1, 1, Style::popupBordersEnabled());
+  auto popupStyle = m_batteryPopup->style();
+  popupStyle.fill.a = 1;
+  m_batteryPopup->setStyle(popupStyle);
+  m_batteryLabel->setColor(colorForRole(ColorRole::OnSurface));
+  m_batteryLabel->setText(
+      std::to_string(std::lround(m_batteryStatus->percentage))
+      + "% · "
+      + std::string(greeter::batteryStateLabel(m_batteryStatus->state))
+  );
+  m_batteryLabel->setMaxWidth(sw - 56);
+  m_batteryLabel->measure(*m_renderer);
+  const auto anchor = popupAnchor(m_batteryButton, greeter::WidgetAction::None);
+  const auto rect = greeter::placeGreeterPopup(anchor, m_batteryLabel->width() + 32, 44, sw, sh, false);
+  m_batteryPopup->setPosition(rect.x, rect.y);
+  m_batteryPopup->setSize(rect.width, rect.height);
+  m_batteryLabel->setPosition(16, (rect.height - m_batteryLabel->height()) / 2);
 }
 
 void GreeterSurface::layoutPowerButtons(const greeter::LayoutRect& rect) {
@@ -1456,6 +1530,32 @@ void GreeterSurface::syncWallpaperTexture() {
 void GreeterSurface::loadPreferences() {
   const auto prefs = greeter::loadGreeterPreferences();
   m_layoutConfig = greeter::effectiveGreeterLayout(prefs, m_boundOutputName, m_outputIdentifier);
+  if (m_layoutConfig.showBattery.value_or(false) && !m_statusArea) {
+    auto area = std::make_unique<Node>();
+    m_statusArea = area.get();
+    m_statusArea->setZIndex(8);
+    auto battery = std::make_unique<Button>();
+    m_batteryButton = battery.get();
+    battery->setVisible(false);
+    battery->setVariant(ButtonVariant::Ghost);
+    battery->setGlyph("battery-0");
+    battery->setGlyphSize(26);
+    battery->setControlHeight(36);
+    battery->setRadius(18);
+    battery->setOnClick([this] { toggleBatteryPopup(); });
+    area->addChild(std::move(battery));
+    m_root.addChild(std::move(area));
+
+    auto popup = std::make_unique<Box>();
+    m_batteryPopup = popup.get();
+    popup->setZIndex(50);
+    popup->setVisible(false);
+    auto label = std::make_unique<Label>();
+    m_batteryLabel = label.get();
+    label->setFontSize(14);
+    popup->addChild(std::move(label));
+    m_root.addChild(std::move(popup));
+  }
   auto profile = greeter::resolveGreeterWidgetProfile(prefs, m_boundOutputName, m_outputIdentifier);
   m_widgets = greeter::WidgetCollection{std::move(profile.instances)};
   m_placeDefaultClocks = profile.placeDefaultClocks;
@@ -1520,6 +1620,7 @@ void GreeterSurface::toggleSchemeMenu(bool fromWidget) {
 }
 
 void GreeterSurface::closeMenus() {
+  closeBatteryPopup(false);
   clearWidgetMenuTrigger();
   m_userMenuOpen = false;
   m_sessionMenuOpen = false;
@@ -1666,6 +1767,8 @@ void GreeterSurface::rebuildFocusRing() {
     m_focusRing.push_back({m_shutdownButton->inputArea(), [this]() { requestPowerAction(3); }});
   }
 
+  if (m_batteryButton && m_batteryButton->visible())
+    m_focusRing.push_back({m_batteryButton->inputArea(), [this] { toggleBatteryPopup(); }});
   appendWidgetFocusTargets();
 
   // Keep focus on whatever was focused before the rebuild, if still present.
@@ -2246,8 +2349,14 @@ bool GreeterSurface::handleNavigationKey(std::uint32_t sym, std::uint32_t utf32,
     return true; // swallow everything else while a menu is open
   }
 
+  if (m_batteryPopupOpen && KeySymbol::isEscape(sym)) {
+    closeBatteryPopup(false);
+    m_inputDispatcher.setFocus(menuReturnFocusTarget());
+    return true;
+  }
   // Tab / Shift+Tab cycles the focus ring, even from inside the password field.
   if (KeySymbol::isTab(sym)) {
+    closeBatteryPopup(false);
     moveFocus(backward ? -1 : 1);
     return true;
   }
