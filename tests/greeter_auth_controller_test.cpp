@@ -159,11 +159,11 @@ namespace {
     conversation.prompt("error");
     require(!conversation.request("post_auth_message_response").contains("response"), "error received a credential");
     require(state.statusIsError && state.promptType == GreetdAuthMessageType::Error, "PAM error state lost");
-    conversation.reply({{"type", "error"}, {"error_type", "auth_error"}, {"description", "Retry sign-in"}});
+    conversation.reply({{"type", "error"}, {"error_type", "auth_error"}, {"description", "pam_authenticate: AUTH_ERR"}});
     conversation.request("cancel_session");
     require(auth.inputBlocked(1), "input enabled before cancel acknowledgement");
     conversation.reply({{"type", "success"}});
-    require(!auth.inputBlocked(2) && !state.authenticating && state.status == "Retry sign-in", "retry state lost");
+    require(!auth.inputBlocked(2) && !state.authenticating && state.status == "Incorrect password", "retry state lost");
   }
 
   void testTimeout() {

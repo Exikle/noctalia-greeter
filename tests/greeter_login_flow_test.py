@@ -122,7 +122,7 @@ last = "Noctalia Login Test"
                     reply(peer, {
                         "type": "error",
                         "error_type": "auth_error",
-                        "description": "Synthetic bad password",
+                        "description": "pam_authenticate: AUTH_ERR",
                     })
                 else:
                     reply(peer, {"type": "success"})

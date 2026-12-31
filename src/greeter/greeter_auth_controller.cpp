@@ -1,6 +1,7 @@
 #include "greeter/greeter_auth_controller.h"
 
 #include "core/log.h"
+#include "greetd/greetd_error_message.h"
 
 #include <utility>
 
@@ -391,7 +392,7 @@ void GreeterAuthController::onAuthError(const GreetdError& error) {
   m_pendingResponse.clear();
   m_pendingReplies.clear();
   clearPasswordInput();
-  updateStatus(error.description, true);
+  updateStatus(greetdErrorMessage(error), true);
   kLog.warn("authentication failed: {}", error.description);
   if (!resetAuthSession()) {
     return;
