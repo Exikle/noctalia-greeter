@@ -581,7 +581,13 @@ compositor_lifecycle_test = executable(
   dependencies: [wlroots_dep, libinput_dep, wayland_server_dep, xkbcommon_dep, tomlplusplus_dep, noctalia_ui_dep],
   include_directories: include_directories('src', 'lib'),
   c_args: ['-Wall', '-Wextra', '-Wpedantic', '-Wconversion', '-DWLR_USE_UNSTABLE'],
-  link_args: ['-Wl,--wrap=wlr_backend_start', '-Wl,--wrap=wl_display_run'],
+  link_args: [
+    '-Wl,--wrap=wlr_backend_start',
+    '-Wl,--wrap=wl_display_run',
+    '-Wl,--wrap=wlr_scene_output_commit',
+    '-Wl,--wrap=wlr_session_change_vt',
+    '-Wl,--wrap=wlr_output_commit_state',
+  ],
   build_by_default: false,
 )
 

@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <libinput.h>
 #include <limits.h>
+#include <linux/input-event-codes.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -49,8 +50,8 @@
 #include <wlr/types/wlr_switch.h>
 #include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_viewporter.h>
-#include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -186,9 +187,17 @@ struct greeter_keyboard {
   struct wl_list link;
   struct greeter_server* server;
   struct wlr_keyboard* wlr_keyboard;
+  bool wake_keys[KEY_CNT];
   struct wl_listener modifiers;
   struct wl_listener key;
   struct wl_listener destroy;
+};
+
+struct greeter_pointer {
+  struct wl_list link;
+  struct wlr_input_device* device;
+  struct wl_listener destroy;
+  bool wake_buttons[KEY_CNT];
 };
 
 struct greeter_switch {
@@ -297,6 +306,10 @@ struct greeter_server {
   int idle_timerfd;
   struct wl_event_source* idle_timerfd_source;
   bool screens_blanked;
+  struct timespec blanked_at;
+  int64_t wake_until_ms, next_wake_retry_ms;
+  bool awaiting_wake_frame;
+  struct wl_list pointers;
   char cursor_theme[128];
   int cursor_size;
   char cursor_path[512];
@@ -1129,6 +1142,21 @@ static bool any_view_mapped(const struct greeter_server* server) {
   return false;
 }
 
+static int64_t monotonic_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1000LL + now.tv_nsec / 1000000;
+}
+
+static void set_outputs_power(struct greeter_server* server, bool on);
+
+static void begin_output_wake(struct greeter_server* server) {
+  if (server->screens_blanked && server->wake_until_ms == 0) {
+    server->wake_until_ms = monotonic_ms() + 500;
+    server->awaiting_wake_frame = true;
+  }
+}
+
 static void handle_output_frame(struct wl_listener* listener, void* data) {
   (void)data;
   struct greeter_output* output = wl_container_of(listener, output, frame);
@@ -1154,6 +1182,14 @@ static void handle_output_frame(struct wl_listener* listener, void* data) {
     return;
   }
 
+  if (server->screens_blanked && output->active && server->next_wake_retry_ms == 0)
+    set_outputs_power(server, true);
+  if (server->awaiting_wake_frame) {
+    const int64_t settle_until = monotonic_ms() + 100;
+    if (settle_until < server->wake_until_ms)
+      server->wake_until_ms = settle_until;
+    server->awaiting_wake_frame = false;
+  }
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   wlr_scene_output_send_frame_done(scene_output, &now);
@@ -1201,6 +1237,8 @@ static void handle_output_request_state(struct wl_listener* listener, void* data
   }
 
   choose_outputs(server);
+  if (is_enabled && output->active && (server->screens_blanked || server->next_wake_retry_ms))
+    set_outputs_power(server, true);
 }
 
 enum { IDLE_POLL_MS = 2000 };
@@ -1219,7 +1257,9 @@ static void set_outputs_power(struct greeter_server* server, bool on) {
   if (!session_is_active(server)) {
     return;
   }
-  bool toggled = false;
+  if (on)
+    begin_output_wake(server);
+  bool committed = true;
   struct greeter_output* output;
   wl_list_for_each(output, &server->outputs, link) {
     if (!output->active || on == output->wlr_output->enabled) {
@@ -1229,32 +1269,66 @@ static void set_outputs_power(struct greeter_server* server, bool on) {
     wlr_output_state_init(&state);
     wlr_output_state_set_enabled(&state, on);
     if (!wlr_output_commit_state(output->wlr_output, &state)) {
+      committed = false;
       wlr_log(WLR_ERROR, "failed to %s output %s", on ? "enable" : "disable", output->wlr_output->name);
-    } else {
-      toggled = true;
-      if (on && output->scene_output != NULL) {
-        wlr_output_schedule_frame(output->wlr_output);
-      }
+    } else if (on && output->scene_output != NULL) {
+      wlr_output_schedule_frame(output->wlr_output);
     }
     wlr_output_state_finish(&state);
   }
-  if (toggled) {
-    server->screens_blanked = !on;
-    if (on) {
-      schedule_output_frames(server);
-    }
-    return;
+  server->screens_blanked = !any_active_enabled_output(server);
+  if (on) {
+    server->next_wake_retry_ms = committed ? 0 : monotonic_ms() + IDLE_POLL_MS;
+    clock_gettime(CLOCK_MONOTONIC, &server->last_activity);
+    schedule_output_frames(server);
+  } else if (!committed) {
+    // A failed idle blank must not strand the outputs that did turn off.
+    set_outputs_power(server, true);
   }
-  // Nothing to disable (already off / no active outputs): still mark blanked so idle poll stops.
-  if (!on && !any_active_enabled_output(server)) {
-    server->screens_blanked = true;
-  }
+}
+
+static void mark_blanked(struct greeter_server* server) {
+  server->screens_blanked = true;
+  server->wake_until_ms = 0;
+  server->next_wake_retry_ms = 0;
+  server->awaiting_wake_frame = false;
+  clock_gettime(CLOCK_MONOTONIC, &server->blanked_at);
 }
 
 static void note_activity(struct greeter_server* server) {
   clock_gettime(CLOCK_MONOTONIC, &server->last_activity);
-  if (server->screens_blanked) {
+  if ((server->screens_blanked || server->next_wake_retry_ms) && monotonic_ms() >= server->next_wake_retry_ms) {
     set_outputs_power(server, true);
+  }
+}
+
+static bool wake_press(struct greeter_server* server, bool* swallowed, bool pressed) {
+  if (!pressed) {
+    const bool was_swallowed = swallowed != NULL && *swallowed;
+    if (was_swallowed) {
+      *swallowed = false;
+    }
+    return was_swallowed;
+  }
+  begin_output_wake(server);
+  const bool waking = monotonic_ms() < server->wake_until_ms || (swallowed != NULL && *swallowed);
+  if (swallowed != NULL) {
+    *swallowed = waking;
+  }
+  note_activity(server);
+  return waking;
+}
+
+static void note_input_hotplug(struct greeter_server* server) {
+  if (!server->screens_blanked) {
+    return;
+  }
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  const int64_t elapsed_ms =
+      (now.tv_sec - server->blanked_at.tv_sec) * 1000LL + (now.tv_nsec - server->blanked_at.tv_nsec) / 1000000;
+  if (elapsed_ms >= 1500) {
+    note_activity(server);
   }
 }
 
@@ -1275,13 +1349,14 @@ static void check_idle_timeout(struct greeter_server* server) {
   if (idle_sec < server->idle_timeout_sec) {
     return;
   }
-  if (!any_active_enabled_output(server)) {
-    // Already dark / no active outputs: stop retrying until a wake event.
-    server->screens_blanked = true;
-    return;
+  if (any_active_enabled_output(server)) {
+    wlr_log(WLR_INFO, "idle timeout reached (%lds idle), blanking outputs", (long)idle_sec);
+    set_outputs_power(server, false);
+    if (!server->screens_blanked) {
+      return;
+    }
   }
-  wlr_log(WLR_INFO, "idle timeout reached (%lds idle), blanking outputs", (long)idle_sec);
-  set_outputs_power(server, false);
+  mark_blanked(server);
 }
 
 // wl_event_loop_add_timer has not fired reliably on some greetd/NVIDIA stacks; timerfd does.
@@ -1842,6 +1917,8 @@ static void handle_new_output(struct wl_listener* listener, void* data) {
   wl_list_insert(&server->outputs, &output->link);
 
   choose_outputs(server);
+  if ((server->screens_blanked || server->next_wake_retry_ms) && output->active && output->wlr_output->enabled)
+    set_outputs_power(server, true);
 }
 
 static void pointer_focus(struct greeter_server* server, double lx, double ly) {
@@ -1893,8 +1970,10 @@ static struct greeter_touch_point* touch_point_for_id(struct greeter_server* ser
 static void handle_cursor_touch_down(struct wl_listener* listener, void* data) {
   struct greeter_server* server = wl_container_of(listener, server, cursor_touch_down);
   struct wlr_touch_down_event* event = data;
-  // Touch-down is press-equivalent: reset idle and wake blanked outputs even with no surface hit.
-  note_activity(server);
+  // A waking touch is not tracked, so its motion and up are ignored too.
+  if (wake_press(server, NULL, true)) {
+    return;
+  }
   double lx;
   double ly;
   wlr_cursor_absolute_to_layout_coords(server->cursor, &event->touch->base, event->x, event->y, &lx, &ly);
@@ -1993,8 +2072,16 @@ static void handle_cursor_motion_absolute(struct wl_listener* listener, void* da
 static void handle_cursor_button(struct wl_listener* listener, void* data) {
   struct greeter_server* server = wl_container_of(listener, server, cursor_button);
   struct wlr_pointer_button_event* event = data;
-  if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
-    note_activity(server);
+  bool* swallowed = NULL;
+  struct greeter_pointer* pointer;
+  wl_list_for_each(pointer, &server->pointers, link) {
+    if (event->pointer != NULL && pointer->device == &event->pointer->base && event->button < KEY_CNT) {
+      swallowed = &pointer->wake_buttons[event->button];
+      break;
+    }
+  }
+  if (wake_press(server, swallowed, event->state == WL_POINTER_BUTTON_STATE_PRESSED)) {
+    return;
   }
   pointer_focus(server, server->cursor->x, server->cursor->y);
   wlr_seat_pointer_notify_button(server->seat, event->time_msec, event->button, event->state);
@@ -2084,21 +2171,25 @@ static void handle_keyboard_key(struct wl_listener* listener, void* data) {
     return;
   }
 
-  if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED && server->session != NULL) {
+  const bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
+  bool* swallowed = event->keycode < KEY_CNT ? &keyboard->wake_keys[event->keycode] : NULL;
+  if (pressed && server->session != NULL) {
     const xkb_keysym_t* syms;
     int nsyms = xkb_state_key_get_syms(keyboard->wlr_keyboard->xkb_state, event->keycode + 8, &syms);
     for (int i = 0; i < nsyms; i++) {
       xkb_keysym_t sym = syms[i];
       if (sym >= (xkb_keysym_t)XKB_KEY_XF86Switch_VT_1 && sym <= (xkb_keysym_t)XKB_KEY_XF86Switch_VT_12) {
         unsigned vt = (unsigned)(sym - (xkb_keysym_t)XKB_KEY_XF86Switch_VT_1 + 1);
+        if (swallowed != NULL)
+          *swallowed = true;
         wlr_session_change_vt(server->session, vt);
         return;
       }
     }
   }
 
-  if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-    note_activity(server);
+  if (wake_press(server, swallowed, pressed)) {
+    return;
   }
   wlr_seat_set_keyboard(server->seat, keyboard->wlr_keyboard);
   wlr_seat_keyboard_notify_key(server->seat, event->time_msec, event->keycode, event->state);
@@ -2257,6 +2348,25 @@ static void add_switch(struct greeter_server* server, struct wlr_input_device* i
   wlr_log(WLR_INFO, "switch: added %s", input->name);
 }
 
+static void handle_pointer_destroy(struct wl_listener* listener, void* data) {
+  (void)data;
+  struct greeter_pointer* pointer = wl_container_of(listener, pointer, destroy);
+  wl_list_remove(&pointer->link);
+  wl_list_remove(&pointer->destroy.link);
+  free(pointer);
+}
+
+static bool track_pointer(struct greeter_server* server, struct wlr_input_device* device) {
+  struct greeter_pointer* pointer = calloc(1, sizeof(*pointer));
+  if (pointer == NULL)
+    return false;
+  pointer->device = device;
+  pointer->destroy.notify = handle_pointer_destroy;
+  wl_signal_add(&device->events.destroy, &pointer->destroy);
+  wl_list_insert(&server->pointers, &pointer->link);
+  return true;
+}
+
 static void handle_new_input(struct wl_listener* listener, void* data) {
   struct greeter_server* server = wl_container_of(listener, server, new_input);
   if (server->shutting_down) {
@@ -2270,13 +2380,15 @@ static void handle_new_input(struct wl_listener* listener, void* data) {
   case WLR_INPUT_DEVICE_KEYBOARD:
     add_keyboard(server, device);
     recompute_keyboard_capability(server);
-    if (server->screens_blanked) {
-      note_activity(server);
-    }
+    note_input_hotplug(server);
     return;
   case WLR_INPUT_DEVICE_POINTER:
     configure_libinput_touchpad(device);
     configure_libinput_pointer(server, device);
+    if (!track_pointer(server, device)) {
+      wlr_log(WLR_ERROR, "could not track pointer %s", device->name);
+      break;
+    }
     wlr_cursor_attach_input_device(server->cursor, device);
     caps |= WL_SEAT_CAPABILITY_POINTER;
     wake_device = true;
@@ -2301,8 +2413,8 @@ static void handle_new_input(struct wl_listener* listener, void* data) {
   wlr_seat_set_capabilities(server->seat, caps);
   // Waking a sleeping Bluetooth keyboard/mouse consumes the initial press or
   // motion during reconnect; treat hotplug while blanked as a wake event.
-  if (wake_device && server->screens_blanked) {
-    note_activity(server);
+  if (wake_device) {
+    note_input_hotplug(server);
   }
 }
 
@@ -2785,6 +2897,7 @@ int main(int argc, char** argv) {
   server.idle_timerfd = -1;
   wl_list_init(&server.outputs);
   wl_list_init(&server.keyboards);
+  wl_list_init(&server.pointers);
   wl_list_init(&server.switches);
   wl_list_init(&server.touch_points);
   read_greeter_config(&server);
