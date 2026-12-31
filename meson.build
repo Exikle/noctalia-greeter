@@ -121,7 +121,7 @@ _widget_config_sources = files(
   'src/greeter/widgets/widget_settings_validation.cpp',
 )
 
-_greeter_sources = files(
+_greeter_core_sources = files(
   'src/config/output_identity.c',
   'src/time/time_format.cpp',
   'src/time/time_locale.cpp',
@@ -162,8 +162,8 @@ _greeter_sources = files(
   'src/greeter/logind_resume.cpp',
   'src/greeter/battery_status.cpp',
   'src/greeter/wifi_service.cpp',
+  'src/greeter/ui/wifi_menu.cpp',
   'src/greeter/power_actions.cpp',
-  'src/greeter/greeter.cpp',
   'src/tools/passwordless_sync_policy.cpp',
   'src/tools/passwordless_sync_policy_xml.cpp',
   'src/greeter/logging.cpp',
@@ -206,6 +206,20 @@ _greeter_dependencies = [
   nlohmann_dep,
   tomlplusplus_dep,
 ]
+
+_greeter_app_source = files('src/greeter/greeter.cpp')
+_greeter_sources = _greeter_core_sources + _greeter_app_source
+
+_greeter_test_app = static_library(
+  'greeter-test-app',
+  sources: _greeter_app_source,
+  dependencies: _greeter_dependencies,
+  include_directories: _greeter_inc,
+  # Keep calls from this translation unit visible to the linker's --wrap.
+  cpp_args: ['-fno-lto'],
+  override_options: ['b_lto=false'],
+  build_by_default: false,
+)
 
 noctalia_greeter_executable = executable('noctalia-greeter',
   sources: _greeter_sources + files('src/main.cpp'),
@@ -977,7 +991,16 @@ test(
 greeter_login_flow_test = executable(
   'greeter-login-flow-test',
   sources: files('tests/greeter_login_flow_test.cpp'),
-  objects: noctalia_greeter_executable.extract_objects(_greeter_sources),
+  link_args: [
+    '-Wl,--wrap=_ZN14GreeterSurface9setWindowEP13GreeterWindow',
+    '-Wl,--wrap=_ZN14GreeterSurfaceD1Ev',
+    '-Wl,--wrap=getpwent',
+    '-Wl,--wrap=_ZN13WaylandClient23setPointerEventCallbackESt8functionIFvRK12PointerEventEE',
+  ],
+  objects: [
+    noctalia_greeter_executable.extract_objects(_greeter_core_sources),
+    _greeter_test_app.extract_all_objects(),
+  ],
   dependencies: _greeter_dependencies,
   include_directories: _greeter_inc,
   cpp_args: ['-Wall', '-Wextra', '-Wpedantic', '-Wconversion', '-Wshadow'],
@@ -991,8 +1014,10 @@ test(
     meson.project_source_root() / 'tests/greeter_login_flow_test.py',
     noctalia_greeter_compositor_executable,
     greeter_login_flow_test,
+    wifi_service_test,
+    compositor_lifecycle_test,
   ],
-  timeout: 60,
+  timeout: 600,
 )
 
 wallpaper_program_pixel_test = executable(

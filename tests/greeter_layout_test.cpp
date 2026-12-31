@@ -435,9 +435,8 @@ visible = true
         "scoped layout lost on write"
     );
     using namespace greeter;
-    std::ofstream(
-        path
-    ) << "[layout]\nlogin_mode='stacked'\nclock_order='date-first'\npower_mode='buttons'\nshow_battery=true\n";
+    std::ofstream(path) << "[layout]\nlogin_mode='stacked'\nclock_order='date-first'\npower_mode='buttons'\nshow_"
+                           "battery=true\nshow_wifi=true\n";
     auto modesFile = config::loadConfig(path);
     require(modesFile.layoutValid && modesFile.layout.has_value(), "presentation keys did not parse");
     require(config::writeConfig(path, modesFile), "presentation write failed");
@@ -447,16 +446,18 @@ visible = true
             && modes->loginPresentation == LoginPresentation::Stacked
             && modes->clockArrangement == ClockArrangement::DateFirst
             && modes->powerPresentation == PowerPresentation::Buttons
-            && modes->showBattery == true,
+            && modes->showBattery == true
+            && modes->showWifi == true,
         "layout presentation keys lost on write"
     );
     auto syncPath = directory / "sync.toml";
     std::filesystem::copy_file(path, syncPath, std::filesystem::copy_options::overwrite_existing);
-    std::ofstream(path) << "[layout]\npower_mode='menu'\n";
+    std::ofstream(path) << "[layout]\npower_mode='menu'\nshow_wifi=false\n";
     auto modesPrefs = loadGreeterPreferences();
     require(
         modesPrefs.layout.powerPresentation == PowerPresentation::Menu
             && modesPrefs.layout.clockArrangement == ClockArrangement::DateFirst
+            && modesPrefs.layout.showWifi == false
             && saveGreeterPreferences(modesPrefs),
         "layout presentation precedence or preference save failed"
     );

@@ -275,11 +275,11 @@ namespace {
           layoutDiagnostic(path, node, "layout.clock_order must be time-first or date-first");
         continue;
       }
-      if (key.str() == "show_battery") {
+      if (key.str() == "show_battery" || key.str() == "show_wifi") {
         if (const auto value = node.value<bool>())
-          result.showBattery = *value;
+          (key.str() == "show_battery" ? result.showBattery : result.showWifi) = *value;
         else
-          layoutDiagnostic(path, node, "layout.show_battery must be a boolean");
+          layoutDiagnostic(path, node, "layout." + std::string(key.str()) + " must be a boolean");
         continue;
       }
       if (key.str() == "power_mode") {
@@ -732,6 +732,8 @@ namespace {
       );
     if (config.showBattery)
       layout.insert("show_battery", *config.showBattery);
+    if (config.showWifi)
+      layout.insert("show_wifi", *config.showWifi);
     if (config.powerPresentation)
       layout.insert(
           "power_mode", *config.powerPresentation == greeter::PowerPresentation::Buttons ? "buttons" : "menu"

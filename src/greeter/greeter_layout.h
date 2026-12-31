@@ -33,10 +33,11 @@ namespace greeter {
     std::optional<ClockArrangement> clockArrangement;
     std::optional<PowerPresentation> powerPresentation;
     std::optional<bool> showBattery;
+    std::optional<bool> showWifi;
     std::array<ComponentPlacement, 6> components;
     std::map<std::string, GreeterLayoutConfig> outputs;
     bool empty() const {
-      if (loginPresentation || clockArrangement || powerPresentation || showBattery || !outputs.empty())
+      if (loginPresentation || clockArrangement || powerPresentation || showBattery || showWifi || !outputs.empty())
         return false;
       for (const auto& p : components)
         if (p.visible || p.anchor || p.x || p.y || p.width || p.output || p.rotation || p.scale || p.flipX || p.flipY)

@@ -91,6 +91,18 @@ bool Greeter::initialize(WaylandClient& client) {
     });
   }
 
+  if (prefs.layout.showWifi.value_or(false) || std::ranges::any_of(prefs.layout.outputs, [](const auto& entry) {
+        return entry.second.showWifi.value_or(false);
+      })) {
+    m_wifi.emplace([this] {
+      const bool wasGated = m_confirmLogin;
+      for (auto& view : m_views)
+        view.surface->wifiChanged();
+      if (m_confirmLogin != wasGated)
+        refreshWifiInputGate();
+    });
+  }
+
   m_greetdClient.setRequestTimeout(std::chrono::seconds(prefs.authRequestTimeoutSec));
 
   Input::setPasswordMaskStyle(
@@ -330,17 +342,21 @@ void Greeter::syncOutputWindows() {
   // Toplevels are assigned to a specific compositor output when they are
   // created. Remove the exact views whose output disappeared; moving a view to
   // another vector slot does not migrate that compositor-side assignment.
+  const bool wasGated = m_confirmLogin;
   for (auto it = m_views.begin(); it != m_views.end();) {
     if (isTargetOutput(it->output)) {
       ++it;
       continue;
     }
+    it->surface->gateInterruptedWifiEntry();
     m_authController.onViewRemoved(it->surface->viewId());
     if (m_activeSurface == it->surface.get()) {
       m_activeSurface = nullptr;
     }
     it = m_views.erase(it);
   }
+  if (m_confirmLogin != wasGated)
+    refreshWifiInputGate();
 
   bool createdView = false;
   for (std::size_t index = 0; index < targets.size(); ++index) {
@@ -363,6 +379,7 @@ void Greeter::syncOutputWindows() {
     );
     view.surface->setBoundOutputName(targets[index].name);
     view.surface->setOutputIdentifier(targets[index].identifier);
+    view.surface->setWifiService(m_wifi ? &*m_wifi : nullptr, &m_confirmLogin);
     view.surface->initialize(m_renderContext.get());
     view.surface->setBatteryStatus(m_batteryStatus);
     view.surface->setCapsLockActive(m_client->connection().keyboardLockKeysState().capsLock);
@@ -452,16 +469,23 @@ void Greeter::syncOutputWindows() {
 }
 
 void Greeter::setActiveSurface(GreeterSurface* surface) {
+  const bool wasGated = m_confirmLogin;
+  if (m_activeSurface != surface && m_activeSurface)
+    m_activeSurface->setKeyboardOwner(false);
   m_activeSurface = surface;
-  for (auto& view : m_views) {
+  for (auto& view : m_views)
     view.surface->setKeyboardOwner(view.surface.get() == surface);
-  }
+  if (m_confirmLogin != wasGated)
+    refreshWifiInputGate();
 }
 
 void Greeter::syncModel(GreeterViewId source, bool selection) {
+  const bool wasGated = m_confirmLogin;
   for (auto& view : m_views) {
     view.surface->syncModel(selection && view.surface->viewId() != source);
   }
+  if (m_confirmLogin != wasGated)
+    refreshWifiInputGate();
 }
 
 Greeter::View* Greeter::viewForWindow(GreeterWindow& window) noexcept {
@@ -540,20 +564,29 @@ void Greeter::setupInputCallbacks(WaylandClient& client) {
   });
   client.connection().setKeyboardModifiersCallback([refreshCapsLock](std::uint32_t) { refreshCapsLock(); });
   client.setKeyboardEventCallback([this](const KeyboardEvent& event) {
-    onKeyboardEvent(event.sym, event.utf32, event.modifiers, event.pressed, event.preedit);
+    onKeyboardEvent(event.sym, event.utf32, event.modifiers, event.pressed, event.preedit, event.repeat);
   });
 }
 
 void Greeter::onKeyboardEvent(
-    std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit
+    std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit, bool repeat
 ) {
+  const bool wasGated = m_confirmLogin;
   GreeterSurface* surface = m_activeSurface;
   if (surface == nullptr && !m_views.empty()) {
     surface = m_views.front().surface.get();
   }
   if (surface != nullptr) {
-    surface->onKeyEvent(sym, utf32, modifiers, pressed, preedit);
+    surface->onKeyEvent(sym, utf32, modifiers, pressed, preedit, repeat);
   }
+  if (m_confirmLogin != wasGated)
+    refreshWifiInputGate();
+}
+
+void Greeter::refreshWifiInputGate() {
+  m_client->connection().stopKeyRepeat();
+  for (auto& view : m_views)
+    view.surface->requestLayout();
 }
 
 void Greeter::onPointerLeave(GreeterWindow& window) {
@@ -570,7 +603,10 @@ void Greeter::onPointerMotion(GreeterWindow& window, double x, double y) {
 
 void Greeter::onPointerButton(GreeterWindow& window, double x, double y, std::uint32_t button, bool pressed) {
   if (View* view = viewForWindow(window)) {
+    const bool wasGated = m_confirmLogin;
     view->surface->onPointerEvent(static_cast<float>(x), static_cast<float>(y), button, pressed);
+    if (m_confirmLogin != wasGated)
+      refreshWifiInputGate();
   }
 }
 

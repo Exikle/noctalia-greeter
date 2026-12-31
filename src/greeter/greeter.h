@@ -6,6 +6,7 @@
 #include "greeter/greeter_model.h"
 #include "greeter/widgets/cpu_ram_provider.h"
 #include "greeter/widgets/widget_image_source.h"
+#include "greeter/wifi_service.h"
 #include "render/gl_shared_context.h"
 
 #include <atomic>
@@ -33,7 +34,9 @@ public:
   bool initialize(WaylandClient& client);
   int run(WaylandClient& client, const std::atomic<bool>& shutdownRequested);
 
-  void onKeyboardEvent(std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit);
+  void onKeyboardEvent(
+      std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit, bool repeat = false
+  );
   void onPointerLeave(GreeterWindow& window);
   void onPointerMotion(GreeterWindow& window, double x, double y);
   void onPointerButton(GreeterWindow& window, double x, double y, std::uint32_t button, bool pressed);
@@ -55,6 +58,7 @@ private:
   void syncOutputWindows();
   void syncModel(GreeterViewId source, bool selection);
   void setActiveSurface(GreeterSurface* surface);
+  void refreshWifiInputGate();
   [[nodiscard]] View* viewForWindow(GreeterWindow& window) noexcept;
   [[nodiscard]] View* viewForSurface(wl_surface* surface) noexcept;
 
@@ -67,6 +71,8 @@ private:
   GreeterModel m_model;
   GreetdClient m_greetdClient;
   GreeterAuthController m_authController;
+  std::optional<greeter::WifiService> m_wifi;
+  bool m_confirmLogin = false;
   std::vector<View> m_views;
   std::optional<greeter::BatteryStatus> m_batteryStatus;
   std::optional<greeter::BatteryMonitor> m_batteryMonitor;

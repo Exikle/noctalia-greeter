@@ -16,7 +16,9 @@
 #include "greeter/ui/greeter_components.h"
 #include "greeter/ui/greeter_metrics.h"
 #include "greeter/ui/search_field.h"
+#include "greeter/ui/wifi_menu.h"
 #include "greeter/widgets/widget_layer.h"
+#include "greeter/wifi_service.h"
 #include "render/core/renderer.h"
 #include "render/core/texture_manager.h"
 #include "render/render_context.h"
@@ -366,6 +368,16 @@ void GreeterSurface::initialize(RenderContext* context) {
   m_statusLabel->setZIndex(6);
   m_root.addChild(std::move(status));
 
+  auto wifiInputNotice = std::make_unique<Label>();
+  wifiInputNotice->setText("Wi-Fi password entry closed. Choose the login field or press Tab or Escape to continue.");
+  wifiInputNotice->setFontSize(GreeterMetrics::captionFontSize);
+  wifiInputNotice->setFontWeight(FontWeight::Medium);
+  wifiInputNotice->setMaxLines(3);
+  wifiInputNotice->setVisible(false);
+  m_wifiInputNotice = wifiInputNotice.get();
+  m_wifiInputNotice->setZIndex(10);
+  m_root.addChild(std::move(wifiInputNotice));
+
   auto configErrorBanner = std::make_unique<RectNode>();
   configErrorBanner->setHitTestVisible(false);
   configErrorBanner->setVisible(false);
@@ -559,6 +571,7 @@ void GreeterSurface::setKeyboardOwner(const bool owner) noexcept {
   if (owner) {
     reconcileKeyboardFocus();
   } else {
+    closeWifiMenu();
     m_inputDispatcher.setFocus(nullptr);
   }
 }
@@ -576,6 +589,10 @@ bool GreeterSurface::ownsInputArea(const InputArea* area) const {
 }
 
 void GreeterSurface::reconcileKeyboardFocus() {
+  if (m_wifiMenu && m_wifiMenu->isOpen()) {
+    m_inputDispatcher.setFocus(m_wifiMenu->focusTarget());
+    return;
+  }
   InputArea* focused = m_inputDispatcher.focusedArea();
   if (focused != nullptr
       && ownsInputArea(focused)
@@ -617,7 +634,10 @@ void GreeterSurface::syncModel(bool closeSelectionMenus) {
     applyScheme(state.selectedScheme);
   }
   if (closeSelectionMenus) {
+    closeWifiMenu();
     closeMenus();
+  } else if (state.startingSession || (state.authenticating && !state.waitingForInput)) {
+    closeWifiMenu();
   }
   m_passwordField->setPasswordMode(!(state.waitingForInput && state.promptType == GreetdAuthMessageType::Visible));
   m_passwordField->setPlaceholder(
@@ -635,15 +655,44 @@ void GreeterSurface::syncModel(bool closeSelectionMenus) {
   commitImmediateFrame(true);
 }
 
-void GreeterSurface::tryAuthenticate() { m_auth.submit(m_viewId, m_passwordField->value()); }
+void GreeterSurface::tryAuthenticate() {
+  closeWifiMenu();
+  if (m_confirmLogin && *m_confirmLogin)
+    return;
+  m_auth.submit(m_viewId, m_passwordField->value());
+}
 
 void GreeterSurface::onPointerLeave() {
   m_inputDispatcher.pointerLeave();
+  if (m_wifiMenu && m_wifiMenu->isOpen()) {
+    m_wifiMenu->setPointerHeld(false);
+    requestLayout();
+  }
   requestRedraw();
 }
 
 void GreeterSurface::onPointerEvent(float x, float y, std::uint32_t button, bool pressed) {
+  if (button == BTN_LEFT && std::exchange(m_loginConfirmationPress, false) && !pressed)
+    return;
+  if (m_confirmLogin && *m_confirmLogin) {
+    if (!pressed || button != BTN_LEFT || !m_passwordField->visible() || !m_passwordField->containsScenePoint(x, y))
+      return;
+    *m_confirmLogin = false;
+    m_loginConfirmationPress = true;
+    m_inputDispatcher.cancelPointerCapture();
+    m_inputDispatcher.setFocus(m_passwordField->inputArea());
+    requestLayout();
+    return;
+  }
   reconcileWidgetInput();
+  if (m_wifiMenu && m_wifiMenu->isOpen() && !m_wifiMenu->contains(x, y) && !m_wifiButton->containsScenePoint(x, y)) {
+    if (pressed && button == BTN_LEFT) {
+      closeWifiMenu();
+      if (m_confirmLogin && *m_confirmLogin)
+        return;
+    } else if (!m_inputDispatcher.pointerCaptured())
+      return;
+  }
   if (m_batteryPopupOpen && pressed && button == BTN_LEFT && !m_batteryButton->containsScenePoint(x, y)) {
     if (m_batteryPopup->containsScenePoint(x, y))
       return;
@@ -689,10 +738,16 @@ void GreeterSurface::onPointerEvent(float x, float y, std::uint32_t button, bool
 
   // Decorative/background clicks must not blur the current login control.
   // Still deliver releases for an active capture (text selection, scrollbar, …).
-  if (!m_inputDispatcher.pointerCaptured() && m_inputDispatcher.inputAreaAt(x, y) == nullptr)
-    return;
   m_inInputDispatch = true;
-  m_inputDispatcher.pointerButton(x, y, button, pressed, 0, 0, false);
+  if (m_inputDispatcher.pointerCaptured() || m_inputDispatcher.inputAreaAt(x, y) != nullptr) {
+    if (m_wifiMenu && button == BTN_LEFT && pressed && m_wifiMenu->contains(x, y))
+      m_wifiMenu->setPointerHeld(true);
+    m_inputDispatcher.pointerButton(x, y, button, pressed, 0, 0, false);
+  }
+  if (m_wifiMenu && m_wifiMenu->isOpen() && button == BTN_LEFT && !pressed) {
+    m_wifiMenu->setPointerHeld(false);
+    requestLayout();
+  }
   if (auto activate = std::exchange(m_pendingMenuActivation, {}))
     activate();
   m_inInputDispatch = false;
@@ -722,6 +777,17 @@ void GreeterSurface::onPointerAxis(float x, float y, std::uint32_t axis, float a
   if (axisLines == 0.0f || axis != WL_POINTER_AXIS_VERTICAL_SCROLL) {
     return;
   }
+  if (m_wifiMenu && m_wifiMenu->isOpen()) {
+    if (!m_wifiMenu->contains(x, y))
+      return;
+    m_wifiScrollRemainder += axisLines;
+    const int delta = static_cast<int>(m_wifiScrollRemainder);
+    if (delta != 0) {
+      m_wifiScrollRemainder -= static_cast<float>(delta);
+      m_wifiMenu->scroll(delta);
+    }
+    return;
+  }
   x /= m_sceneScale;
   y /= m_sceneScale;
   if (m_userMenuOpen && pointerInUserMenuScrollArea(x, y)) {
@@ -743,20 +809,38 @@ void GreeterSurface::onPointerAxis(float x, float y, std::uint32_t axis, float a
 }
 
 void GreeterSurface::onKeyEvent(
-    std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit
+    std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit, bool repeat
 ) {
   if (!pressed)
     return;
+  if (m_confirmLogin && *m_confirmLogin) {
+    // No text or activation keys cross the Wi-Fi-to-login boundary after an interruption.
+    if (!preedit && !repeat && (KeySymbol::isTab(sym) || KeySymbol::isEscape(sym))) {
+      *m_confirmLogin = false;
+      m_inputDispatcher.setFocus(menuReturnFocusTarget());
+      requestLayout();
+    }
+    return;
+  }
   reconcileWidgetInput();
   rebuildFocusRing();
   reconcileKeyboardFocus();
+  if (repeat
+      && m_wifiMenu
+      && (KeySymbol::isEnter(sym)
+          || (KeySymbol::isSpace(sym)
+              && (m_wifiMenu->isOpen() ? !m_wifiMenu->passwordTarget()
+                                       : m_inputDispatcher.focusedArea() == m_wifiButton->inputArea()))))
+    return;
   m_inInputDispatch = true;
   // A focused shared Input can still receive key events when disabled. Keep
   // credentials out of it while another view owns auth or a reply is pending.
   const bool blockedCredential = m_passwordField != nullptr
       && m_inputDispatcher.focusedArea() == m_passwordField->inputArea()
       && (m_auth.inputBlocked(m_viewId) || !m_model.state().passwordVisible);
-  if (!handleNavigationKey(sym, utf32, modifiers) && !blockedCredential) {
+  if (m_wifiMenu && m_wifiMenu->isOpen()) {
+    handleWifiKey(sym, utf32, modifiers, preedit);
+  } else if (!handleNavigationKey(sym, utf32, modifiers) && !blockedCredential) {
     m_inputDispatcher.keyEvent(sym, utf32, modifiers, pressed, preedit);
   }
   m_inInputDispatch = false;
@@ -1077,6 +1161,17 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   rebuildSessionMenu();
   rebuildSchemeMenu();
   layoutStatusArea(sw, sh, reservedTop);
+  m_wifiInputNotice->setVisible(m_confirmLogin && *m_confirmLogin);
+  if (m_wifiInputNotice->visible()) {
+    m_wifiInputNotice->setColor(colorForRole(ColorRole::OnSurface));
+    m_wifiInputNotice->setMaxWidth(std::max(1.0F, sw - 32));
+    m_wifiInputNotice->measure(renderer);
+    const float x = (sw - m_wifiInputNotice->width()) / 2;
+    float y = reservedTop + 16;
+    if (m_statusArea && m_statusArea->visible() && x + m_wifiInputNotice->width() + 8 > m_statusArea->x())
+      y = m_statusArea->y() + m_statusArea->height() + 8;
+    m_wifiInputNotice->setPosition(x, y);
+  }
   if (view.stacked) {
     const auto [keyboardLabel, keyboardGlyph] = m_chromeComponent->keyboardNodes();
     const bool direct = directPowerButtons() && powerRect.visible;
@@ -1086,7 +1181,7 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
         {m_sessionSelectBox, keyboardLabel, keyboardGlyph, m_schemeSelectButton, m_powerMenuButton,
          direct ? m_firmwareButton : nullptr, direct ? m_rebootButton : nullptr, direct ? m_shutdownButton : nullptr,
          clock ? m_defaultTimeWidget : nullptr, clock ? m_defaultDateWidget : nullptr, m_configErrorBanner,
-         m_statusArea}
+         m_statusArea, m_wifiInputNotice}
     );
   }
   if (m_powerMenuOpen)
@@ -1095,6 +1190,10 @@ void GreeterSurface::layoutScene(std::uint32_t width, std::uint32_t height) {
   applyMenuHighlight();
   if (!m_isKeyboardOwner)
     return;
+  if (m_wifiMenu && m_wifiMenu->isOpen()) {
+    m_inputDispatcher.setFocus(m_wifiMenu->focusTarget());
+    return;
+  }
   if (m_powerMenuOpen && m_focusIndex < 0)
     setFocusIndex(0);
   if (!m_initialFocusDone && !m_focusRing.empty()) {
@@ -1219,6 +1318,64 @@ void GreeterSurface::setCapsLockActive(bool active) {
   }
 }
 
+void GreeterSurface::setWifiService(greeter::WifiService* service, bool* confirmLogin) {
+  m_wifiService = service;
+  m_confirmLogin = confirmLogin;
+}
+
+void GreeterSurface::gateInterruptedWifiEntry() { closeWifiMenu(); }
+
+void GreeterSurface::wifiChanged() {
+  if (m_wifiMenu) {
+    if (!m_wifiService->status().available)
+      closeWifiMenu();
+    else
+      m_wifiMenu->refreshPasswordSelection();
+  }
+  if (m_wifiService && m_layoutConfig.showWifi.value_or(false))
+    requestLayout();
+}
+
+void GreeterSurface::toggleWifiMenu() {
+  if (m_wifiMenu->isOpen()) {
+    closeWifiMenu();
+  } else if (m_wifiService->status().available) {
+    closeMenus();
+    m_wifiScrollRemainder = 0;
+    m_wifiMenu->open();
+    m_inputDispatcher.setFocus(nullptr);
+    requestLayout();
+  }
+}
+
+void GreeterSurface::closeWifiMenu() {
+  if (!m_wifiMenu || !m_wifiMenu->isOpen())
+    return;
+  if (m_confirmLogin && m_wifiMenu->needsLoginConfirmation())
+    *m_confirmLogin = true;
+  m_inputDispatcher.cancelPointerCapture();
+  m_wifiMenu->close();
+  m_inputDispatcher.setFocus(menuReturnFocusTarget());
+  requestLayout();
+}
+
+void GreeterSurface::handleWifiKey(std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool preedit) {
+  if (KeySymbol::isEscape(sym)) {
+    m_wifiMenu->escape();
+    return;
+  }
+  if (!preedit && (KeySymbol::isEnter(sym) || (KeySymbol::isSpace(sym) && !m_wifiMenu->passwordTarget()))) {
+    m_wifiMenu->activate();
+    return;
+  }
+  if (KeySymbol::isTab(sym) || (!m_wifiMenu->passwordTarget() && (KeySymbol::isUp(sym) || KeySymbol::isDown(sym)))) {
+    m_wifiMenu->move((modifiers & KeyMod::Shift) || KeySymbol::isUp(sym) ? -1 : 1);
+    return;
+  }
+  if (!preedit)
+    m_wifiMenu->editPassword(sym, utf32, modifiers);
+}
+
 void GreeterSurface::setBatteryStatus(std::optional<greeter::BatteryStatus> status) {
   if (!m_batteryButton || m_batteryStatus == status)
     return;
@@ -1254,14 +1411,34 @@ void GreeterSurface::closeBatteryPopup(bool focusTrigger) {
 void GreeterSurface::layoutStatusArea(float sw, float sh, float top) {
   if (!m_statusArea)
     return;
-  m_statusArea->setVisible(m_layoutConfig.showBattery.value_or(false) && m_batteryStatus.has_value());
-  m_batteryButton->setVisible(m_statusArea->visible());
-  if (!m_statusArea->visible()) {
+  const bool battery = m_batteryButton && m_layoutConfig.showBattery.value_or(false) && m_batteryStatus.has_value();
+  const bool wifi = m_wifiButton && m_layoutConfig.showWifi.value_or(false) && m_wifiService->status().available;
+  const float width = (battery ? 48.0F : 0.0F) + (wifi ? 42.0F : 0.0F);
+  m_statusArea->setVisible(width > 0);
+  m_statusArea->setPosition(sw - 22 - width, top);
+  m_statusArea->setSize(width, 36);
+  if (m_wifiButton)
+    m_wifiButton->setVisible(wifi);
+  if (wifi) {
+    const auto& status = m_wifiService->status();
+    const auto connected = std::ranges::find(status.networks, true, &greeter::WifiNetwork::connected);
+    constexpr std::array glyphs{"wifi-0", "wifi-1", "wifi-2", "wifi"};
+    m_wifiButton->setGlyph(
+        connected == status.networks.end() ? "wifi-off" : glyphs[std::min(3, connected->strength / 25)]
+    );
+    m_wifiButton->setSize(42, 36);
+    m_wifiButton->layout(*m_renderer);
+    m_wifiMenu->layout(*m_renderer, popupAnchor(m_wifiButton, greeter::WidgetAction::None), sw, sh);
+  } else {
+    closeWifiMenu();
+  }
+  if (m_batteryButton)
+    m_batteryButton->setVisible(battery);
+  if (!battery) {
     closeBatteryPopup(false);
     return;
   }
-  m_statusArea->setPosition(sw - 70, top);
-  m_statusArea->setSize(48, 36);
+  m_batteryButton->setPosition(wifi ? 42 : 0, 0);
   m_batteryButton->setGlyph(greeter::batteryGlyph(*m_batteryStatus));
   m_batteryButton->setSize(48, 36);
   m_batteryButton->layout(*m_renderer);
@@ -1558,10 +1735,14 @@ void GreeterSurface::syncWallpaperTexture() {
 void GreeterSurface::loadPreferences() {
   const auto prefs = greeter::loadGreeterPreferences();
   m_layoutConfig = greeter::effectiveGreeterLayout(prefs, m_boundOutputName, m_outputIdentifier);
-  if (m_layoutConfig.showBattery.value_or(false) && !m_statusArea) {
+  if ((m_layoutConfig.showBattery.value_or(false) || (m_wifiService && m_layoutConfig.showWifi.value_or(false)))
+      && !m_statusArea) {
     auto area = std::make_unique<Node>();
     m_statusArea = area.get();
     m_statusArea->setZIndex(8);
+    m_root.addChild(std::move(area));
+  }
+  if (m_layoutConfig.showBattery.value_or(false) && !m_batteryButton) {
     auto battery = std::make_unique<Button>();
     m_batteryButton = battery.get();
     battery->setVisible(false);
@@ -1571,8 +1752,7 @@ void GreeterSurface::loadPreferences() {
     battery->setControlHeight(36);
     battery->setRadius(18);
     battery->setOnClick([this] { toggleBatteryPopup(); });
-    area->addChild(std::move(battery));
-    m_root.addChild(std::move(area));
+    m_statusArea->addChild(std::move(battery));
 
     auto popup = std::make_unique<Box>();
     m_batteryPopup = popup.get();
@@ -1583,6 +1763,21 @@ void GreeterSurface::loadPreferences() {
     label->setFontSize(14);
     popup->addChild(std::move(label));
     m_root.addChild(std::move(popup));
+  }
+  if (m_wifiService && m_layoutConfig.showWifi.value_or(false) && !m_wifiButton) {
+    auto wifi = std::make_unique<Button>();
+    m_wifiButton = wifi.get();
+    wifi->setVisible(false);
+    wifi->setVariant(ButtonVariant::Ghost);
+    wifi->setGlyph("wifi-off");
+    wifi->setGlyphSize(24);
+    wifi->setControlHeight(36);
+    wifi->setRadius(18);
+    wifi->setOnClick([this] { toggleWifiMenu(); });
+    m_statusArea->addChild(std::move(wifi));
+    m_wifiMenu = std::make_unique<greeter::WifiMenu>(
+        m_root, *m_wifiService, [this] { requestLayout(); }, [this] { closeWifiMenu(); }
+    );
   }
   auto profile = greeter::resolveGreeterWidgetProfile(prefs, m_boundOutputName, m_outputIdentifier);
   m_widgets = greeter::WidgetCollection{std::move(profile.instances)};
@@ -1648,6 +1843,7 @@ void GreeterSurface::toggleSchemeMenu(bool fromWidget) {
 }
 
 void GreeterSurface::closeMenus() {
+  closeWifiMenu();
   closeBatteryPopup(false);
   clearWidgetMenuTrigger();
   m_userMenuOpen = false;
@@ -1795,6 +1991,8 @@ void GreeterSurface::rebuildFocusRing() {
     m_focusRing.push_back({m_shutdownButton->inputArea(), [this]() { requestPowerAction(3); }});
   }
 
+  if (m_wifiButton && m_wifiButton->visible())
+    m_focusRing.push_back({m_wifiButton->inputArea(), [this] { toggleWifiMenu(); }});
   if (m_batteryButton && m_batteryButton->visible())
     m_focusRing.push_back({m_batteryButton->inputArea(), [this] { toggleBatteryPopup(); }});
   appendWidgetFocusTargets();

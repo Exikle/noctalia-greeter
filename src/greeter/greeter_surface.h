@@ -29,6 +29,8 @@
 #include <vector>
 
 namespace greeter {
+  class WifiMenu;
+  class WifiService;
   class WidgetLayer;
   class WidgetHost;
 } // namespace greeter
@@ -69,12 +71,17 @@ public:
   void onPointerEvent(float x, float y, std::uint32_t button, bool pressed);
   void onPointerMotion(float x, float y);
   void onPointerAxis(float x, float y, std::uint32_t axis, float axisLines);
-  void onKeyEvent(std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit);
+  void onKeyEvent(
+      std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool pressed, bool preedit, bool repeat = false
+  );
 
   void onThemeChanged();
   void setKeyboardLayoutName(std::string name);
   void setBatteryStatus(std::optional<greeter::BatteryStatus> status);
   void setCapsLockActive(bool active);
+  void setWifiService(greeter::WifiService* service, bool* confirmLogin);
+  void gateInterruptedWifiEntry();
+  void wifiChanged();
   void setOutputIdentifier(std::string id);
   [[nodiscard]] bool handleNavigationKey(std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers);
   void requestLayout();
@@ -128,6 +135,9 @@ private:
   void layoutStatusArea(float width, float height, float top);
   void toggleBatteryPopup();
   void closeBatteryPopup(bool focusTrigger);
+  void toggleWifiMenu();
+  void closeWifiMenu();
+  void handleWifiKey(std::uint32_t sym, std::uint32_t utf32, std::uint32_t modifiers, bool preedit);
   bool stackedLogin() const noexcept;
   bool directPowerButtons() const noexcept;
   bool minimalLogin() const;
@@ -217,6 +227,12 @@ private:
   std::size_t m_userMenuVisibleRows = 8;
   Label* m_userSecondaryLabel = nullptr;
   Node* m_statusArea = nullptr;
+  greeter::WifiService* m_wifiService = nullptr;
+  bool* m_confirmLogin = nullptr;
+  bool m_loginConfirmationPress = false;
+  std::unique_ptr<greeter::WifiMenu> m_wifiMenu;
+  Button* m_wifiButton = nullptr;
+  float m_wifiScrollRemainder = 0;
   Button* m_batteryButton = nullptr;
   Box* m_batteryPopup = nullptr;
   Label* m_batteryLabel = nullptr;
@@ -250,6 +266,7 @@ private:
   Input* m_passwordField = nullptr;
   Button* m_loginButton = nullptr;
   Label* m_statusLabel = nullptr;
+  Label* m_wifiInputNotice = nullptr;
   RectNode* m_configErrorBanner = nullptr;
   Label* m_configErrorHeading = nullptr;
   Label* m_configErrorLabel = nullptr;
